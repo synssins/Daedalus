@@ -338,7 +338,7 @@ function searchPick(shown, list, onPick, ph, label) {
   return h('div', {class: 'pick'}, input, out);
 }
 const entityPick = (val, set, domains, many) => searchPick(many ? '' : entName(val),
-  () => A.ents.filter(n => domains ? domains.some(d => { const [dom, dc] = d.split(':'); return n.id.split('.')[0] === dom && (!dc || n.dc === dc); }) : !n.cat && !HIDDEN_DOMAINS.includes(n.id.split('.')[0])).map(n => ({id: n.id, name: n.name, sub: n.id})),
+  () => A.ents.filter(n => domains ? domains.some(d => { const [dom, dc] = d.split(':'); return n.id.split('.')[0] === dom && (!dc || n.dc === dc); }) : !n.cat && !HIDDEN_DOMAINS.includes(n.id.split('.')[0])).map(n => ({id: n.id, name: n.name, sub: (n.from ? n.from + ' · ' : '') + n.id})),
   id => { set(id); settle(); inspector(); }, many ? 'Add' : 'Search by name', 'Entity');
 
 function setAuto(t, on) {

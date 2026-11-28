@@ -426,9 +426,11 @@ async def admin_asset(request: web.Request):
 
 async def admin_entities(request: web.Request):
     """What the Studio's pickers offer: every entity with its name and room, plus the rooms."""
-    areas, devices, ents, states, floors = await ha_call(request.app, [
+    areas, devices, ents, states, floors, manifests = await ha_call(request.app, [
         {"type": "config/area_registry/list"}, {"type": "config/device_registry/list"},
-        {"type": "config/entity_registry/list"}, {"type": "get_states"}, {"type": "config/floor_registry/list"}])
+        {"type": "config/entity_registry/list"}, {"type": "get_states"}, {"type": "config/floor_registry/list"},
+        {"type": "manifest/list"}])
+    integration = {m["domain"]: m.get("name") for m in manifests or []}
     dev_area = {d["id"]: d.get("area_id") for d in devices}
     reg = {e["entity_id"]: e for e in ents}
     out, by_dev = [], {}
@@ -438,6 +440,8 @@ async def admin_entities(request: web.Request):
             continue
         ent = {"id": st["entity_id"], "name": st["attributes"].get("friendly_name") or st["entity_id"],
                "area": e.get("area_id") or dev_area.get(e.get("device_id")), "state": st["state"]}
+        if e.get("platform"):  # the integration it comes from: two entities of one device carry the same name
+            ent["from"] = integration.get(e["platform"]) or e["platform"]
         if st["attributes"].get("device_class"):
             ent["dc"] = st["attributes"]["device_class"]
         if e.get("device_id"):
