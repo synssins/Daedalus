@@ -277,10 +277,13 @@ async def find_core(app: web.Application):
     if SUPERVISOR_TOKEN:
         try:
             async with app["http"].get("http://supervisor/core/info", headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"}, timeout=10) as r:
+                if r.status != 200:
+                    raise ValueError(f"HTTP {r.status}")
                 d = (await r.json())["data"]
             app["ha_direct"] = f"http{'s' if d.get('ssl') else ''}://{d['ip_address']}:{d['port']}/api"
         except Exception as e:  # pictures that need a signed link stay blank; everything else works
-            log.warning("Home Assistant's own address not found, signed links are off: %r", e)
+            # the type and a short text only: aiohttp's errors carry the request headers, and with them the token
+            log.warning("Home Assistant's own address not found, signed links are off: %s", type(e).__name__ if not isinstance(e, ValueError) else e)
 
 
 async def ha_signed(request: web.Request):
