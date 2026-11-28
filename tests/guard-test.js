@@ -334,6 +334,26 @@ const done = async code => { try { await api('DELETE', 'tablets/' + DEV); } catc
     && same(b1, {items: ['Albums', 'Radio One'], back: false}) && same(b2, {items: ['Night Drive'], trail: 'Media \u203a Albums', play: true, pic: true}) && same(b3, ['Albums', 'Radio One']) && s1 && !s2 && same(s3, {items: ['Found Song'], trail: 'Media \u203a found', field: false, asked: ['found', 'root']})
     && same(bPlay, [['media_player', 'play_media', 'media_player.fake_hifi', {media_content_id: 'r1', media_content_type: 'music'}]]) && bClosed && mMore.open && mMore.vol, {mt, mNext, mPlay, b1, b2, b3, s1, s2, s3, bPlay, bClosed, mMore});
 
+  // ---- speakers that play along: the players of the same integration that Home Assistant marks as able to join
+  await ev(`['fake_hifi', 'fake_spka', 'fake_spkb', 'fake_nojoin'].forEach(n => { HP.S.reg['media_player.' + n] = {area: 'elsewhere', dev: n, plat: 'fakeplat', skip: false}; }); HP.S.reg['media_player.fake_far'] = {area: 'elsewhere', dev: 'far', plat: 'otherplat', skip: false}`);
+  await set('media_player.fake_spka', 'idle', {friendly_name: 'Fake Spk A', supported_features: 4 | 524288, volume_level: 0.2});
+  await set('media_player.fake_spkb', 'idle', {friendly_name: 'Fake Spk B', supported_features: 4 | 524288, volume_level: 0.6});
+  await set('media_player.fake_nojoin', 'idle', {friendly_name: 'Fake No Join', supported_features: 4});
+  await set('media_player.fake_far', 'idle', {friendly_name: 'Fake Far', supported_features: 4 | 524288});
+  await set('media_player.fake_hifi', 'playing', {friendly_name: 'Fake Hifi', supported_features: 1 | 16 | 32 | 4 | 16384 | 131072 | 524288, media_title: 'Night Drive', media_artist: 'The Made Ups', volume_level: 0.4, group_members: ['media_player.fake_hifi', 'media_player.fake_spka']});
+  await sleep(300);
+  const gLine = await ev(`document.querySelector('#grid .t-media .l').textContent`);
+  await tap('#grid .t-media .mtx'); await sleep(300);
+  const gCols = await js(`[...document.querySelectorAll('#pop .sp')].map(c => [c.querySelector('.mb').textContent, c.querySelector('.mb').classList.contains('go'), c.classList.contains('out'), !!c.querySelector('.vbar')])`);
+  await calls(); await tap('#pop .sp:nth-child(2) .mb'); const gJoin = await calls(); await tap('#pop .sp:nth-child(1) .mb'); const gLeave = await calls(); await tap('#pop .px');
+  await tap('#grid .t-media .mart'); await sleep(300);
+  const gRow = await js(`[...document.querySelectorAll('#pop .bspk .mb')].map(b => [b.textContent, b.classList.contains('go')])`);
+  await calls(); await tap('#pop .bspk [data-j="1"]'); const gJoin2 = await calls(); await tap('#pop .px');
+  ok('speakers: the ones that can join are listed in the controls and the library; a name joins or leaves', gLine === 'The Made Ups · Fake Hifi + 1'
+    && same(gCols, [['Fake Spk A', true, false, true], ['Fake Spk B', false, true, true]]) && same(gRow, [['Fake Hifi', true], ['Fake Spk A', true], ['Fake Spk B', false]])
+    && same(gJoin, [['media_player', 'join', 'media_player.fake_hifi', {group_members: ['media_player.fake_spka', 'media_player.fake_spkb']}]]) && same(gLeave, [['media_player', 'unjoin', 'media_player.fake_spka', {}]])
+    && same(gJoin2, gJoin), {gLine, gCols, gJoin, gLeave, gRow, gJoin2});
+
   // ---- the panel's switch: no questions
   await api('PUT', 'designs/' + id, {name: 'Guard test', design: design(false)}); await sleep(6000);
   await tap(tile(0)); text = await q(); c = await calls();

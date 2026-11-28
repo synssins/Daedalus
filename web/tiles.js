@@ -263,6 +263,18 @@
   }
   const powerBtn = (head, press) => { const b = part(head, 'rb', '1', U.icon('power')); head.insertBefore(b, head.querySelector('.px')); b.onclick = press; return b; };
   const attr = (e, k) => st(e) ? st(e).attributes[k] : null;
+  /** The other players that can play together with this one. Home Assistant marks each player that can join a group,
+   *  and players of one integration join each other; a pair that does not fit, Home Assistant refuses and says so. */
+  const JOIN = 524288;
+  function speakers(e) {
+    const plat = (HP.S.reg[e] || {}).plat, can = x => (attr(x, 'supported_features') || 0) & JOIN;
+    if (!plat || !can(e)) return [];
+    return Object.keys(HP.S.states).filter(x => x !== e && x.startsWith('media_player.') && (HP.S.reg[x] || {}).plat === plat && !HP.S.reg[x].skip && U.avail(x) && can(x))
+      .sort((a, b) => U.fname(a).localeCompare(U.fname(b)));
+  }
+  const joined = e => (attr(e, 'group_members') || []).filter(x => x !== e);
+  // joining names everyone who should play along, so it is right whether an integration adds to the group or sets it
+  const joinTap = (e, x, ctx) => joined(e).includes(x) ? ctx.service('media_player', 'unjoin', x) : ctx.service('media_player', 'join', e, {group_members: [...joined(e), x]});
 
   /** A thermostat: the temperature it aims for (two bars where it keeps a room between two), and its modes. */
   function climatePop(e, ctx, name) {
@@ -344,7 +356,14 @@
       const play = row.querySelector('[data-b=play]'), mute = row.querySelector('[data-b=mute]');
       const src = f & 2048 && (a.source_list || []).length ? dropdown(side, () => [attr(e, 'source_list') || [], attr(e, 'source')], x => call('select_source', {source: x})) : null;
       const mode = f & 65536 && (a.sound_mode_list || []).length ? dropdown(side, () => [attr(e, 'sound_mode_list') || [], attr(e, 'sound_mode')], x => call('select_sound_mode', {sound_mode: x})) : null;
+      // the speakers that can play along: a volume bar each, and its name to join or leave
+      const others = speakers(e), box = others.length ? part(body, 'spk') : null;
+      const cols = others.map(x => { const c = part(box, 'sp');
+        const v = (attr(x, 'supported_features') || 0) & 4 ? slider(c, 'lvl', 0, 100, 1, () => { const l = attr(x, 'volume_level'); return l == null ? null : Math.round(l * 100); }, l => ctx.service('media_player', 'volume_set', x, {volume_level: l / 100})) : null;
+        const b = part(c, 'mb', '1'); b.onclick = () => joinTap(e, x, ctx); return {x, c, v, b}; });
       return () => {
+        const along = joined(e);
+        cols.forEach(o => { if (o.v) o.v(); const text = U.fname(o.x), is = along.includes(o.x); if (o.b.textContent !== text) o.b.textContent = text; o.b.classList.toggle('go', is); o.c.classList.toggle('out', !is); });
         const s = st(e); if (!s) return 'Not found';
         const x = s.attributes, pic = x.entity_picture || '';
         if (vol) vol();
@@ -476,8 +495,13 @@
       // that this player can search at all, and the looking is done by Home Assistant's own search for that player.
       const bar = document.createElement('div'); bar.className = 'bsearch'; bar.hidden = true;
       bar.innerHTML = '<input class="tin" data-r="1" placeholder="Search" autocomplete="off"><div class="mb" data-r="1">Search</div>';
+      // above it, the speakers that can play along: this one, and each other one to join or leave
+      const others = speakers(e), row = document.createElement('div'); row.className = 'bspk'; row.hidden = !others.length;
+      row.innerHTML = `<div class="mb go">${U.esc(name)}</div>` + others.map((x, k) => `<div class="mb" data-r="1" data-j="${k}">${U.esc(U.fname(x))}</div>`).join('');
+      row.onclick = ev => { const b = ev.target.closest('[data-j]'); if (b) joinTap(e, others[+b.dataset.j], ctx); };
+      body.parentNode.insertBefore(row, body);
       body.parentNode.insertBefore(bar, body);
-      const find = () => { const q = bar.firstChild.value.trim(), at = trail[trail.length - 1]; if (!q || !at) return;
+      const find =() => { const q = bar.firstChild.value.trim(), at = trail[trail.length - 1]; if (!q || !at) return;
         HP.ha.call(Object.assign({type: 'media_player/search_media', entity_id: e, search_query: q},
           at.can_search && at.media_content_id ? {media_content_id: at.media_content_id, media_content_type: at.media_content_type, media_filter_classes: at.search_media_classes || undefined} : {}))
           .then(r => { trail.push({title: q, children: (r && r.result) || [], found: true}); bar.firstChild.value = ''; show(); }, err => HP.toast(err.message)); };
@@ -505,7 +529,8 @@
       };
       back.onclick = () => { if (trail.length > 1) { trail.pop(); show(); } };
       open();
-      return () => trail.map(n => n.title).filter(Boolean).join(' \u203a ');
+      return () => { const along = joined(e); others.forEach((x, k) => row.children[k + 1].classList.toggle('go', along.includes(x)));
+        return trail.map(n => n.title).filter(Boolean).join(' \u203a '); };
     });
   }
   const FOLDER = '<svg viewBox="0 0 24 24"><path d="M3 5h7l2 2.5h9V19H3z"/></svg>';
@@ -779,7 +804,8 @@
       i.el.classList.toggle('tall', i.w < i.h * 1.8); i.el.classList.toggle('off', !U.avail(t.entity));
       if (!s) { U.set(i.p.n, name); U.set(i.p.l, U.stateLabel(t.entity)); return; }
       const a = s.attributes, f = a.supported_features || 0, playing = s.state === 'playing', pic = a.entity_picture || '', sig = f + '/' + playing;
-      U.set(i.p.n, a.media_title || name); U.set(i.p.l, a.media_title ? [a.media_artist, name].filter(Boolean).join(' \u00b7 ') : U.cap(s.state));
+      const along = joined(t.entity).length, who = along ? name + ' + ' + along : name;  // how many other speakers play with it
+      U.set(i.p.n, a.media_title || name); U.set(i.p.l, a.media_title ? [a.media_artist, who].filter(Boolean).join(' \u00b7 ') : U.cap(s.state));
       i.el.classList.toggle('on', playing);
       if (i.pic !== pic) { i.pic = pic; i.p.art.style.backgroundImage = ''; i.p.art.innerHTML = U.icon('play');
         picture(pic, url => { if (url && i.pic === pic) { i.p.art.style.backgroundImage = cssUrl(url); i.p.art.innerHTML = ''; } }); }

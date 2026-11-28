@@ -67,6 +67,10 @@ The picture opens the media browser of that player, as Home Assistant provides i
 Home Assistant's search. Pictures are fetched through links signed by Home Assistant. The title opens the player's
 controls.
 
+Where Home Assistant marks a player as able to join a group, the controls and the media browser list the other
+players of the same integration that can join. A name joins or leaves the group through Home Assistant's join and
+unjoin services, and each listed player has its own volume bar. The tile shows how many other players play along.
+
 The **Remote** tile opens a remote control for a `remote` entity: power, volume, channels, the four directions with
 OK, back, home, menu, play, sources and activities. Button commands are mapped for the Android TV Remote, Samsung
 TV, Roku, Apple TV, Bravia and webOS integrations; other remotes show power and activities. Volume and source use
