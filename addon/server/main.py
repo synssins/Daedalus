@@ -208,6 +208,61 @@ async def push_design(app: web.Application, design_id: str | None = None, tablet
                 await ws.send_json({"type": "design"})
 
 
+# ---------------------------------------------------------------- firmware for panels without a browser
+# A panel on a microcontroller runs a firmware, not the engine page. The Workshop keeps one firmware file for each
+# kind of board and the panel fetches it over the network when it differs from the one it runs, so a new firmware
+# needs no cable. A file put in through the Studio is served before the one that came with the add-on.
+FIRMWARE_DIRS = (DATA / "firmware", ROOT / "firmware")
+BOARD = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
+
+
+def firmware_id(image: bytes) -> str | None:
+    """Which build an ESP application image is: the fingerprint its own description block carries. None when the
+    bytes are not such an image."""
+    if len(image) < 0x100 or image[0] != 0xE9 or image[0x20:0x24] != b"\x32\x54\xcd\xab":
+        return None
+    return image[0xB0:0xD0].hex()[:16]
+
+
+def firmware_file(board: str) -> Path | None:
+    if not BOARD.match(board):
+        return None
+    return next((d / (board + ".bin") for d in FIRMWARE_DIRS if (d / (board + ".bin")).is_file()), None)
+
+
+async def tablet_firmware(request: web.Request):
+    """The panel says which build it runs ("have"). With "check" it is told whether another one waits; without, it
+    gets the file, or 204 when it already runs it."""
+    if not tablet_for(request):
+        raise web.HTTPUnauthorized()
+    f = firmware_file(request.match_info["board"])
+    build = firmware_id(f.read_bytes()) if f else None
+    newer = bool(build) and request.query.get("have") != build
+    if "check" in request.query:
+        return web.json_response({"update": newer, "build": build})
+    if not newer:
+        return web.Response(status=204)
+    return web.FileResponse(f, headers={"Content-Type": "application/octet-stream"})
+
+
+async def admin_firmware(request: web.Request):
+    """Put a firmware file in for one kind of board; every panel is told to look."""
+    board = request.match_info["board"]
+    image = await request.read()
+    build = firmware_id(image)
+    if not BOARD.match(board) or not build:
+        raise web.HTTPBadRequest(text="not a firmware image")
+    FIRMWARE_DIRS[0].mkdir(parents=True, exist_ok=True)
+    tmp = FIRMWARE_DIRS[0] / (board + ".part")
+    tmp.write_bytes(image)
+    tmp.replace(FIRMWARE_DIRS[0] / (board + ".bin"))
+    log.info("firmware for %s: build %s, %d bytes", board, build, len(image))
+    for socks in request.app["tablet_sockets"].values():
+        for ws in list(socks):
+            await ws.send_json({"type": "firmware"})
+    return web.json_response({"board": board, "build": build, "size": len(image)})
+
+
 # ---------------------------------------------------------------- Home Assistant relay
 async def ha_socket(request: web.Request):
     """Speaks HA's websocket protocol to the tablet. The tablet authenticates with its tablet key;
@@ -708,6 +763,8 @@ def build_app() -> web.Application:
     r.add_post("/api/llm", tablet_llm)
     r.add_post("/api/scene", tablet_scene)
     r.add_get("/api/scenes", tablet_scenes)
+    r.add_get("/api/firmware/{board}", tablet_firmware)
+    r.add_put("/admin/api/firmware/{board}", admin_firmware)
     for p in ("/api/camera_proxy/{t:.*}", "/api/camera_proxy_stream/{t:.*}", "/api/hls/{t:.*}", "/api/tts_proxy/{t:.*}", "/api/media_player_proxy/{t:.*}", "/api/brands/{t:.*}"):
         r.add_get(p, ha_media)
     r.add_get("/api/{t:.*}", ha_signed)  # last of the /api paths: whatever else Home Assistant has signed a link for

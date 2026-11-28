@@ -16,3 +16,8 @@ __pycache__/
 config.legacy.json
 android/debug.keystore
 *.keystore
+esp32/build/
+esp32/managed_components/
+esp32/sdkconfig
+esp32/sdkconfig.old
+esp32/dependencies.lock

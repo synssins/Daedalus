@@ -142,6 +142,21 @@ a jailbroken device.
 `deploy.ps1` downloads the latest build artifact, installs it over SSH, and launches the app. The `-WebOnly` switch
 copies only the `web` folder.
 
+### Daedalus Panel on ESP32
+
+`esp32/` holds a panel firmware for the Waveshare ESP32-S3-Touch-LCD-7B (1024 × 600), built with ESP-IDF 5.5 and
+LVGL 9. The firmware joins WiFi from a list on its screen, discovers the Workshop over mDNS, registers like a
+tablet, and draws the assigned design. It implements a subset of the tile types.
+
+```sh
+cd esp32
+idf.py -p <port> flash
+```
+
+Later firmware is fetched over the network. The Workshop serves one firmware file per board type; a panel fetches
+the file when its build differs and returns to the previous firmware when the new one does not reach the Workshop
+within three minutes. A firmware file is uploaded with `PUT /admin/api/firmware/waveshare-s3-7b`.
+
 ## Usage
 
 1. Open Daedalus Panel on a tablet on the same network as Home Assistant. The tablet is listed under **Tablets**
