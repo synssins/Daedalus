@@ -39,6 +39,7 @@ P.onha(JSON.stringify({id: SUB, type: 'event', event: {c: {'light.fake_lamp': {'
 ok('a change is followed: off, not lit', things[lamp].props.bgOpa === 38 && text(labels(lamp)[1]) === 'Off', things[lamp].props);
 P.onha(JSON.stringify({id: CLK, type: 'event', event: {result: '6:40|Saturday, November 28'}}));
 const clock = boxOf('clock');
+ok('the clock, which has no face, has its words in the text colour', things[clock].props.color === 0xffffff, things[clock].props);
 ok('the clock shows Home Assistant\'s time and date', text(labels(clock)[0]) === '6:40' && text(labels(clock)[1]) === 'Saturday, November 28', labels(clock).map(text));
 sent.length = 0; handlers[lamp]('tap');
 ok('a tap on a light toggles it', sent.length === 1 && sent[0].domain === 'light' && sent[0].service === 'toggle' && sent[0].target.entity_id === 'light.fake_lamp', sent);
@@ -83,7 +84,7 @@ press(top()[0], '');
 ok('back returns to the group', within(top()[0], 'wheel').length === 1, within(top()[0], 'label').map(text));
 press(top()[0], '');
 ok('the cross closes the popup', top().length === 0, top());
-const buttons = Object.keys(things).filter(n => things[n].parent === +hifi && things[n].kind === 'box' && handlers[n]);   // its round buttons; the picture's box takes no touch
+const buttons = Object.keys(things).filter(n => things[n].parent === +hifi && things[n].kind === 'box' && things[n].props.radius === -1);   // its three round buttons
 sent.length = 0; handlers[buttons[2]]('tap');
 ok('a player\'s third button is next', buttons.length === 3 && sent[0].service === 'media_next_track' && sent[0].target.entity_id === 'media_player.fake_hifi', sent);
 // the other popups, each from an invented entity put on the lamp's tile
@@ -145,5 +146,26 @@ ok('number: a bar over its range', sent[0].service === 'set_value' && sent[0].se
   const lampIcon = Object.keys(things2).find(n => things2[n].kind === 'icon' && things2[things2[n].parent].props.bgOpa === 232), img = Object.keys(things2).find(n => things2[n].kind === 'image');
   ok('a lit tile darkens its icon with its words', lampIcon && things2[lampIcon].props.tint === 0x2b1400, lampIcon && things2[lampIcon].props);
   ok('the tile of a player asks for the picture of what plays, at the size of its place', img && things2[img].props.src === '/api/media_player_proxy/media_player.fake_hifi?token=x' && things2[img].props.hidden === false && things2[img].props.w > 40 && things2[img].props.h > 40, img && things2[img].props);
+}
+// the media browser, from a player's picture
+{ const d = JSON.parse(JSON.stringify(design)); P.ondesign(JSON.stringify(d)); P.onha(JSON.stringify({type: 'auth_ok'}));
+  const sub = sent.filter(m => m.type === 'subscribe_entities').pop().id;
+  P.onha(JSON.stringify({id: sub, type: 'event', event: {a: {'media_player.fake_hifi': {s: 'idle', a: {supported_features: 131072 | 4194304}}}}}));
+  const art = Object.keys(things).find(n => things[n].kind === 'box' && handlers[n] && Object.keys(things).some(k => things[k].parent === +n && things[k].kind === 'image'));
+  sent.length = 0; handlers[art]('tap');
+  const asked = sent[0], pb = top()[0];
+  ok('the picture of a player asks Home Assistant what it can play', asked && asked.type === 'media_player/browse_media' && asked.entity_id === 'media_player.fake_hifi', sent);
+  P.onha(JSON.stringify({id: asked.id, type: 'result', success: true, result: {title: 'Media', children: [{title: 'Albums', can_expand: true, can_play: false, media_content_id: 'albums', media_content_type: 'albums'}, {title: 'Radio One', can_expand: false, can_play: true, media_content_id: 'r1', media_content_type: 'music', thumbnail: 'http://example.invalid/r1.jpg'}]}}));
+  const titles = () => within(pb, 'label').map(text).filter(x => ['Albums', 'Radio One', 'Night Drive'].includes(x));
+  ok('its folders and things are listed, with search where the player can search', titles().join() === 'Albums,Radio One' && within(pb, 'input').length === 1 && things[things[within(pb, 'input')[0]].parent].props.hidden === false
+    && within(pb, 'image').some(n => things[n].props.src === 'http://example.invalid/r1.jpg'), {titles: titles(), images: within(pb, 'image').map(n => things[n].props.src)});
+  sent.length = 0; press(pb, 'Albums');
+  ok('a folder is opened by asking for it', sent[0].type === 'media_player/browse_media' && sent[0].media_content_id === 'albums', sent);
+  P.onha(JSON.stringify({id: sent[0].id, type: 'result', success: true, result: {title: 'Albums', children: [{title: 'Night Drive', can_expand: true, can_play: true, media_content_id: 'al1', media_content_type: 'album'}]}}));
+  ok('inside it: its things, the way back, and no search where it cannot be searched', titles().join() === 'Night Drive' && within(pb, 'label').some(k => things[k].props.text === '') && things[things[within(pb, 'input')[0]].parent].props.hidden === true
+    && within(pb, 'label').some(k => things[k].props.text === 'Media › Albums'), within(pb, 'label').map(text));
+  press(pb, '');
+  sent.length = 0; press(pb, 'Radio One');
+  ok('a thing that plays is played, and the browser closes', sent.length === 1 && sent[0].service === 'play_media' && sent[0].service_data.media_content_id === 'r1' && top().length === 0, sent);
 }
 console.log(bad ? bad + ' failed' : 'all passed'); process.exit(bad ? 1 : 0);

@@ -5,7 +5,7 @@
  * The firmware gives one object, P: things on the screen (make, set, on, del, clear), Home Assistant's websocket
  * through the Workshop (send, onha), timers, and the panel's design (ondesign). See esp32/main/js.c. */
 'use strict';
-var S = {states: {}, asked: {}, subs: {}, clockId: 0, design: null, tiles: [], pages: [], page: 0, id: 10, clock: ''};
+var S = {waiting: {}, states: {}, asked: {}, subs: {}, clockId: 0, design: null, tiles: [], pages: [], page: 0, id: 10, clock: ''};
 // The icons are the tablet's own: one outline each, by the names Home Assistant uses. The Workshop puts them in front of this file.
 var ICONS = (typeof window !== 'undefined' && window.HP_ICONS) || {};
 var DOMAIN_ICON = {light: 'lightbulb', switch: 'power', fan: 'power', input_boolean: 'power', cover: 'garage', lock: 'lock', alarm_control_panel: 'shield', vacuum: 'robot-vacuum', lawn_mower: 'robot-vacuum',
@@ -34,8 +34,11 @@ function subscribe() {
   S.clockId = S.id++;
   P.send(JSON.stringify({id: S.clockId, type: 'render_template', template: "{{ now().strftime('%-I:%M') }}|{{ now().strftime('%A, %B %-d') }}"}));
 }
+/** Asks Home Assistant something and calls back with its answer, or with nothing and its error. */
+function ask(msg, then) { msg.id = S.id++; S.waiting[msg.id] = then; P.send(JSON.stringify(msg)); }
 P.onha = function (text) {
   var m = JSON.parse(text), ev = m.event, k;
+  if (m.type === 'result' && S.waiting[m.id]) { var then = S.waiting[m.id]; delete S.waiting[m.id]; return then(m.success ? m.result : null, m.error); }
   if (m.type === 'auth_ok') return S.design && subscribe();
   if (m.type !== 'event' || !ev) return;
   if (m.id === S.clockId) { S.clock = ev.result || ''; return S.tiles.forEach(function (t) { if (t.t.type === 'clock') show(t); }); }
@@ -82,8 +85,8 @@ function show(x) {
   } else { if (!name) name = t.entity || t.label || ''; else line = t.label || ''; }
   P.set(x.n, {text: name});
   P.set(x.l, {text: line});
-  if (!x.flat) P.set(x.box, lit ? {bg: ON_TOP, grad: ON_FOOT, bgOpa: 232, color: ON_TEXT} : {bg: S.fill, bgOpa: S.fillOpa, color: WHITE});
-  if (x.icon) P.set(x.icon, {tint: lit ? ON_TEXT : WHITE});
+  if (!x.flat) P.set(x.box, lit ? {bg: ON_TOP, grad: ON_FOOT, bgOpa: 232, color: S.textOn} : {bg: S.fill, bgOpa: S.fillOpa, color: S.text});
+  if (x.icon) P.set(x.icon, {tint: lit ? S.textOn : S.text});
   if (x.art) {
     var pic = (s && s.attributes.entity_picture) || '';
     if (pic !== x.pic) { x.pic = pic; P.set(x.art, {w: x.artW, h: x.artH, src: pic, hidden: !pic}); P.set(x.sign, {hidden: !!pic}); }
@@ -308,8 +311,10 @@ function mediaPop(e, name) {
   var svc = function (x, data) { call('media_player', x, e, data); }, body = popOpen(name, 'row'), a = S.states[e].attributes, f = a.supported_features || 0;
   var power = f & 384 ? rb(SYM.power, function () { svc('toggle'); }) : 0;
   var vol = f & 4 ? slider(body, LVL, 0, 100, 1, function () { var v = attr(e, 'volume_level'); return v == null ? null : Math.round(v * 100); }, function (v) { svc('volume_set', {volume_level: v / 100}); }) : null;
-  var side = sideBox(body), art = P.make('image', side), shown = null, row = P.make('box', side), play = 0, mute = 0;
+  var side = sideBox(body), artBox = P.make('box', side), art = P.make('image', artBox), shown = null, row = P.make('box', side), play = 0, mute = 0;
+  P.set(artBox, {w: 220, h: -1});
   P.set(art, {w: 220, h: 220, hidden: true});
+  P.on(artBox, function (what) { if (what === 'tap' && f & 131072) browse(e, name); });
   // up to four buttons share the column's 220: sized so that all of them fit
   var count = (f & 16 ? 1 : 0) + (f & 16385 ? 1 : 0) + (f & 32 ? 1 : 0) + (f & 8 ? 1 : 0), bs = Math.min(56, Math.floor((220 - (count - 1) * 10) / (count || 1)));
   P.set(row, {w: -100, h: -1, flow: 'row', gap: 10, middle: true});
@@ -455,6 +460,71 @@ function lightPop(e, name, up) {
   pop.redraw();
 }
 
+// ---------- what a player can play, as Home Assistant lists it for that player: folders that open, and things that
+// play. A folder that can also be played whole (an album, a playlist) carries a play button of its own. Playing
+// closes it. Search is Home Assistant's: the line to type in shows only where Home Assistant says this folder can be
+// searched, or that this player can search at all. ----------
+/** Where a picture is: a whole address is used as it is; a path of Home Assistant's is signed by Home Assistant first. */
+function picture(p, use) {
+  if (!p) return;
+  if (/^https?:/.test(p) || /^\/api\/(media_player_proxy|brands|camera_proxy)\//.test(p)) return use(p);
+  ask({type: 'auth/sign_path', path: p, expires: 3600}, function (r) { if (r && r.path) use(r.path); });
+}
+function browse(e, name) {
+  var W = Math.min(900, P.w - 32), inner = W - 52, body = popOpen(name, 'col'), trail = [], tile = Math.floor((inner - 4 * 16) / (inner > 700 ? 5 : inner > 480 ? 4 : 3));
+  P.set(pop.box, {w: W, minW: 0});
+  P.set(body, {w: -100, gap: 14});
+  var bar = P.make('box', body), field = P.make('input', bar), go = mb(bar, 'Search'), grid = P.make('box', body), back = 0, alive = pop;
+  P.set(bar, {w: -100, h: -1, flow: 'row', gap: 12, hidden: true});
+  P.set(field, {w: inner - 150, h: 52, hint: 'Search'});
+  P.set(grid, {w: -100, h: Math.max(160, Math.floor(P.h * .88) - 210), flow: 'wrap', gap: 16, scrollY: true, touch: true});
+  P.on(grid, function () { popTouch(); });
+  var find = function () {
+    var q = P.text(field).trim(), at = trail[trail.length - 1];
+    if (!q || !at) return;
+    var msg = {type: 'media_player/search_media', entity_id: e, search_query: q};
+    if (at.can_search && at.media_content_id) { msg.media_content_id = at.media_content_id; msg.media_content_type = at.media_content_type; if (at.search_media_classes) msg.media_filter_classes = at.search_media_classes; }
+    ask(msg, function (r) { if (pop !== alive) return; trail.push({title: q, children: (r && r.result) || [], found: true}); P.set(field, {text: ''}); show(); });
+  };
+  P.on(go, function (what) { if (what === 'tap') { popTouch(); find(); } });
+  P.on(field, function (what) { if (what === 'value') find(); });
+  var show = function () {
+    var at = trail[trail.length - 1], kids = at.children || [];
+    if (back) { P.del(back); back = 0; }
+    if (trail.length > 1) back = rb(SYM.left, function () { if (trail.length > 1) { trail.pop(); show(); } });
+    P.set(bar, {hidden: !!at.found || !(at.can_search || (trail.length === 1 && (attr(e, 'supported_features') || 0) & 4194304))});
+    P.set(pop.sub, {text: trail.map(function (n) { return n.title; }).filter(Boolean).join(' \u203a ')});
+    P.del(grid);
+    grid = P.make('box', body);
+    P.set(grid, {w: -100, h: Math.max(160, Math.floor(P.h * .88) - 210), flow: 'wrap', gap: 16, scrollY: true, touch: true});
+    P.on(grid, function () { popTouch(); });
+    kids.slice(0, 120).forEach(function (c, k) {
+      var it = P.make('box', grid), th = P.make('box', it), sign = P.make('icon', th), img = P.make('image', th), nm = P.make('label', it);
+      P.set(it, {w: tile, h: tile + 46});
+      P.set(th, {x: 0, y: 0, w: tile, h: tile, radius: 16, clip: true, bg: WHITE, bgOpa: 26, border: WHITE, borderW: 1, borderOpa: 70});
+      var icon = c.can_expand ? 'M3 5h7l2 2.5h9V19H3z' : ICONS.play;   // a folder, as the tablet draws one
+      if (icon) P.set(sign, {size: Math.floor(tile * .38), icon: icon, tint: WHITE, opa: 140, center: true});
+      P.set(img, {x: 0, y: 0, w: tile, h: tile, hidden: true});
+      P.set(nm, {x: 0, y: tile + 8, w: tile, h: 38, text: c.title || '', font: 16, dots: true, scroll: true});
+      if (k < 60) picture(c.thumbnail, function (url) { if (pop === alive) { P.set(img, {w: tile, h: tile, src: url, hidden: false}); } });
+      var play = function () { call('media_player', 'play_media', e, {media_content_id: c.media_content_id, media_content_type: c.media_content_type}); popClose(); };
+      P.on(it, function (what) { if (what !== 'tap') return; popTouch(); if (c.can_expand) open(c); else if (c.can_play) play(); });
+      if (c.can_expand && c.can_play) {
+        var pb = P.make('box', it), ps = P.make('label', pb);
+        P.set(pb, {x: tile - 50, y: 8, w: 42, h: 42, radius: -1, bg: DARK, bgOpa: 225, pressOpa: 255});
+        P.set(ps, {text: '\uF04B', font: 16, center: true});
+        P.on(pb, function (what) { if (what === 'tap') play(); });
+      }
+    });
+  };
+  var open = function (c) {
+    var msg = {type: 'media_player/browse_media', entity_id: e};
+    if (c) { msg.media_content_id = c.media_content_id; msg.media_content_type = c.media_content_type; }
+    ask(msg, function (node, err) { if (pop !== alive) return; if (!node) { if (!trail.length) popClose(); return; } trail.push(node); show(); });
+  };
+  open();
+}
+
 // ---------- what a touch does, by what the thing is ----------
 var DOORS = ['garage', 'door', 'gate'];
 function act(e, name) {
@@ -525,7 +595,7 @@ function build() {
   var d = S.design, th = d.theme || {}, tt = th.tile || {}, cols = (d.grid || {}).cols || 64, rows = (d.grid || {}).rows || 48;
   var cw = P.w / cols, ch = P.h / rows, gap = tt.gap == null ? 5 : tt.gap, radius = tt.radius == null ? 22 : tt.radius;
   var fill = colour(tt.fill, [WHITE, 38]), back = colour((th.background || {}).color, [0x141a5c, 255]);
-  S.fill = fill[0]; S.fillOpa = fill[1]; S.tiles = []; S.pages = []; S.page = 0;
+  S.fill = fill[0]; S.fillOpa = fill[1]; S.text = colour(th.text || tt.text, [WHITE, 255])[0]; S.textOn = colour(tt.textOn, [ON_TEXT, 255])[0]; S.tiles = []; S.pages = []; S.page = 0;
   P.clear();
   // Fonts come with Daedalus, never from the device: the theme names one of the five, or a font file put in through
   // the Workshop. A panel saved when fonts were the device's own is given the nearest of the five.
@@ -547,19 +617,23 @@ function build() {
       var u = Math.max(11, Math.min(h * .2, w * .11, 64));
       var box = P.make('box', pn), rec = {t: t, box: box, flat: flat};
       P.set(box, {x: x, y: y, w: w, h: h, radius: radius, clip: true, sink: 2});
-      if (!flat) P.set(box, {border: WHITE, borderW: 1, borderOpa: 80});
+      if (!flat) P.set(box, {border: WHITE, borderW: 1, borderOpa: 80}); else P.set(box, {color: S.text});
       // the height of a line of type: any size from the panel's font file; one of seven from the built-in font
       var lineH = function (px) { return S.ttf ? Math.round(Math.floor(px) * 1.22) : Math.round((px >= 48 ? 48 : px >= 40 ? 40 : px >= 32 ? 32 : px >= 28 ? 28 : px >= 24 ? 24 : px >= 20 ? 20 : px >= 16 ? 16 : 14) * 1.2); };
       var words2 = function (parent, left, top, width, big, small) {   // a name and a line under it
         rec.n = P.make('label', parent); rec.l = P.make('label', parent);
-        P.set(rec.n, {x: left, y: top, w: width, h: lineH(big), font: Math.floor(big), dots: true});
-        P.set(rec.l, {x: left, y: top + lineH(big), w: width, h: lineH(small), font: Math.floor(small), textOpa: 214, dots: true});
+        P.set(rec.n, {x: left, y: top, w: width, h: lineH(big), font: Math.floor(big), dots: true, scroll: true});   // words too long for their place move through it
+        P.set(rec.l, {x: left, y: top + lineH(big), w: width, h: lineH(small), font: Math.floor(small), textOpa: 214, dots: true, scroll: true});
         return lineH(big) + lineH(small);
       };
       if (clock) {
-        // the time as large as the tile allows, the date under it, both in the middle of its height
-        var big = Math.min(h * .5, w * .22), both = lineH(big) + lineH(big * .4);
-        words2(box, Math.floor(u * .4), Math.max(2, Math.floor((h - both) / 2)), w - Math.floor(u * .8), big, big * .4);
+        // the tablet's own sizes: the time three and a half times the tile's unit, the date about three quarters of it,
+        // half a line under the time; both in the middle of the tile's height. Neither is cut short.
+        var tpx = u * 3.5, dpx = u * .78, th2 = Math.round(tpx * (S.ttf ? .95 : 1.2)), gapd = Math.round(dpx * .5), dh = lineH(dpx), side = Math.floor(u * .4);
+        var topc = Math.max(0, Math.floor((h - th2 - gapd - dh) / 2));
+        rec.n = P.make('label', box); rec.l = P.make('label', box);
+        P.set(rec.n, {x: side, y: topc, w: w - 2 * side, h: th2 + 4, font: Math.floor(tpx), dots: false});
+        P.set(rec.l, {x: side, y: topc + th2 + gapd, w: w - 2 * side, h: dh * 2, font: Math.floor(dpx), textOpa: 235, dots: false});
       } else if (media) {
         // a player: the picture of what plays, its title, and back, play or pause, forward. The picture sits beside
         // the words only on a tile wide enough to leave them room; otherwise it goes on top.
@@ -570,6 +644,13 @@ function build() {
         if (ICONS.play) P.set(sign, {size: Math.floor(Math.min(artW, side) * .4), icon: ICONS.play, tint: WHITE, opa: 150, center: true});
         P.set(img, {x: 0, y: 0, w: artW, h: side, hidden: true});
         rec.art = img; rec.artW = artW; rec.artH = side; rec.sign = sign; rec.pic = null;
+        P.on(art, function (what) {
+          if (what !== 'tap') return;
+          var st = S.states[t.entity];
+          if (!st || st.state === 'unavailable') return;
+          var nm = t.name || st.attributes.friendly_name || t.entity;
+          if ((st.attributes.supported_features || 0) & 131072) browse(t.entity, nm); else mediaPop(t.entity, nm);
+        });
         var left = tall ? mp : mp + artW + Math.floor(u * .6), top = tall ? mp + side + mp : mp, width = w - left - mp;
         words2(box, left, top, width, u, u * .76);
         ['media_previous_track', 'media_play_pause', 'media_next_track'].forEach(function (svc, i) {
@@ -592,7 +673,7 @@ function build() {
     });
   });
   page(S.page);
-  P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h);
+  P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h + ', type from ' + (S.ttf ? fn : 'the built-in font'));
 }
-var VERSION = '0.9';
+var VERSION = '0.13';
 P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

@@ -200,7 +200,7 @@ static void worker(void *arg)
 void pic_load(int n, uint32_t gen, const char *src, int w, int h)
 {
     job_t j = {.n = n, .w = w, .h = h, .gen = gen};
-    if (!jobs) { jobs = xQueueCreate(12, sizeof(job_t)); xTaskCreatePinnedToCoreWithCaps(worker, "pic", 24 * 1024, NULL, 2, NULL, tskNO_AFFINITY, BIG); }
+    if (!jobs) { jobs = xQueueCreate(80, sizeof(job_t)); xTaskCreatePinnedToCoreWithCaps(worker, "pic", 24 * 1024, NULL, 2, NULL, tskNO_AFFINITY, BIG); }
     size_t l = strlen(src) + 1;
     j.src = heap_caps_malloc(l, BIG);
     if (!j.src) return;

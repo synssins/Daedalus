@@ -366,6 +366,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *data)
     static char *buf[2]; static size_t cap[2];
     int which = (int)(intptr_t)arg;
     esp_websocket_event_data_t *d = data;
+    if (id == WEBSOCKET_EVENT_CONNECTED && which == 1) xEventGroupSetBits(flags, NEW_SCRIPT);   /* back in touch with the Workshop: the engine may have changed meanwhile */
     if (id != WEBSOCKET_EVENT_DATA || (d->op_code != 1 && d->op_code != 0) || d->payload_len <= 0) return;
     if (which == 1) {   /* the Workshop: the design changed, or another firmware waits */
         if (d->payload_offset == 0) xEventGroupSetBits(flags, memmem(d->data_ptr, d->data_len, "firmware", 8) ? NEW_FIRMWARE : memmem(d->data_ptr, d->data_len, "script", 6) ? NEW_SCRIPT : NEW_DESIGN);

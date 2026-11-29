@@ -354,6 +354,12 @@ const done = async code => { try { await api('DELETE', 'tablets/' + DEV); } catc
     && same(gJoin, [['media_player', 'join', 'media_player.fake_hifi', {group_members: ['media_player.fake_spka', 'media_player.fake_spkb']}]]) && same(gLeave, [['media_player', 'unjoin', 'media_player.fake_spka', {}]])
     && same(gJoin2, gJoin), {gLine, gCols, gJoin, gLeave, gRow, gJoin2});
 
+  // ---- words too long for their place
+  await set('media_player.fake_hifi', 'playing', {friendly_name: 'Fake Hifi', supported_features: 1 | 16 | 32 | 4 | 16384 | 131072, media_title: 'A Song With A Title Much Too Long For The Tile It Is Shown On, Part Two', media_artist: 'The Made Ups'});
+  await sleep(400);
+  const mq = await js(`(() => { const n = document.querySelector('#grid .t-media .n'), r = n.querySelector('.mq'); return {runs: !!r, text: n.textContent.slice(0, 6), dist: r ? r.style.getPropertyValue('--mqd') : ''}; })()`);
+  ok('words too long for their place move through it', mq.runs && mq.text === 'A Song' && parseFloat(mq.dist) < 0, mq);
+
   // ---- the panel's switch: no questions
   await api('PUT', 'designs/' + id, {name: 'Guard test', design: design(false)}); await sleep(6000);
   await tap(tile(0)); text = await q(); c = await calls();

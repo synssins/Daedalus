@@ -66,13 +66,23 @@ const U = HP.util = {
     body.innerHTML = `<div class="ic">${U.icon(icon)}</div><div class="tx"><div class="n"></div><div class="l"></div></div>`;
     return {ic: body.querySelector('.ic'), n: body.querySelector('.n'), l: body.querySelector('.l')};
   },
-  /** Set text only when it changed; a name too long for its tile shrinks to fit (down to 70%) before it truncates. */
+  /** Set text only when it changed; a name too long for its tile shrinks to fit (down to 70%). Words that still do
+   *  not fit their place move through it, to their end and back, so all of them can be read. */
   set(el, text) {
     if (el.textContent === text) return;
     el.textContent = text;
-    if (!el.classList.contains('n')) return;
-    el.style.fontSize = '';
-    if (el.scrollWidth > el.clientWidth) el.style.fontSize = Math.max(70, Math.floor(el.clientWidth / el.scrollWidth * 98)) + '%';
+    el.classList.remove('mqw');
+    if (el.classList.contains('n')) {
+      el.style.fontSize = '';
+      if (el.scrollWidth > el.clientWidth) el.style.fontSize = Math.max(70, Math.floor(el.clientWidth / el.scrollWidth * 98)) + '%';
+    }
+    const over = el.scrollWidth - el.clientWidth;
+    if (over > 2 && el.clientWidth > 0) {
+      const run = document.createElement('span');
+      run.className = 'mq'; run.textContent = text;
+      run.style.setProperty('--mqd', -over + 'px'); run.style.animationDuration = Math.max(6, over / 25 + 4) + 's';
+      el.textContent = ''; el.append(run); el.classList.add('mqw');
+    }
   },
   /** Type scale for a box of this size: everything inside is sized in multiples of it. */
   unit: (w, h) => Math.max(11, Math.min(h * 0.2, w * 0.11, 64)),

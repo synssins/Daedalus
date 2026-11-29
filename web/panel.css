@@ -335,3 +335,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #assist.talking { display: flex; }
 #assist .ic { right: auto; width: 120px; }
 @media (prefers-reduced-motion: reduce) { #bgi { animation: none !important; } }
+
+/* Words too long for their place move through it, to their end and back, with a rest at each. */
+.mqw { text-overflow: clip !important; }
+.mq { display: inline-block; animation: mq 10s ease-in-out infinite alternate; }
+@keyframes mq { 0%, 18% { transform: translateX(0); } 82%, 100% { transform: translateX(var(--mqd, 0)); } }

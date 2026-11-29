@@ -3,10 +3,11 @@
  *
  * This file is the script's whole world, the object P:
  *   P.w, P.h                     the picture's size
- *   P.make(kind, parent)         a thing on the screen: 'box', 'label' or 'slider'; parent 0 is the panel, -1 the
+ *   P.make(kind, parent)         a thing on the screen: 'box', 'label', 'slider', 'wheel', 'drop', 'icon', 'image', 'input'; parent 0 is the panel, -1 the
  *                                layer over it. Gives a number to name it by.
  *   P.set(n, {...})              how it looks and where it is (see props below)
  *   P.on(n, fn)                  fn(what, x, y, value) on 'tap', 'press', 'drag', 'release', 'value'
+ *   P.text(n)                    what was typed into an 'input'
  *   P.del(n)  P.clear()          take one thing away, or everything
  *   P.send(text)                 a message to Home Assistant's websocket, through the Workshop
  *   P.timer(fn, ms, again)       call fn later, or again and again; gives a number for P.cancel(n)
@@ -78,12 +79,35 @@ static void on_gone(lv_event_t *ev)
     objs[n] = NULL;
     if (ctx && !JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
 }
+/* A line to type in. Touching it brings a keyboard up from the foot of the screen; the tick on the keyboard ends
+ * the typing and tells the script ('value'), the cross only puts the keyboard away. */
+static lv_obj_t *keys;
+static void keys_away(void) { if (keys) { lv_obj_delete_async(keys); keys = NULL; } }
+static void on_keys(lv_event_t *ev)
+{
+    lv_obj_t *ta = lv_keyboard_get_textarea(lv_event_get_target(ev));
+    if (lv_event_get_code(ev) == LV_EVENT_READY && ta) lv_obj_send_event(ta, LV_EVENT_VALUE_CHANGED, (void *)1);   /* 1: typing is done */
+    keys_away();
+}
+static void on_input(lv_event_t *ev)
+{
+    lv_obj_t *ta = lv_event_get_target(ev);
+    if (lv_event_get_code(ev) == LV_EVENT_DELETE) { if (keys && lv_keyboard_get_textarea(keys) == ta) keys_away(); return; }
+    if (keys) { lv_keyboard_set_textarea(keys, ta); return; }
+    keys = lv_keyboard_create(lv_layer_top());
+    lv_obj_set_size(keys, scr_w, scr_h * 45 / 100);
+    lv_obj_set_style_text_font(keys, &lv_font_montserrat_24, 0);
+    lv_keyboard_set_textarea(keys, ta);
+    lv_obj_add_event_cb(keys, on_keys, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(keys, on_keys, LV_EVENT_CANCEL, NULL);
+}
 /* runs in the screen's task: only notes what happened */
 static void on_touch(lv_event_t *ev)
 {
     int n = (int)(intptr_t)lv_event_get_user_data(ev);
     lv_event_code_t c = lv_event_get_code(ev);
     lv_obj_t *o = lv_event_get_target(ev);
+    if (lv_obj_check_type(o, &lv_textarea_class) && (c != LV_EVENT_VALUE_CHANGED || lv_event_get_param(ev) != (void *)1)) return;
     lv_point_t p = {0, 0}; lv_area_t a;
     lv_indev_t *in = lv_indev_active();
     if (in) lv_indev_get_point(in, &p);
@@ -157,6 +181,19 @@ static JSValue f_make(JSContext *c, JSValueConst self, int argc, JSValueConst *a
             lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_set_user_data(o, heap_caps_calloc(1, sizeof(img_t), BIG));
         }
+        else if (!strcmp(kind, "input")) {
+            o = lv_textarea_create(p);
+            lv_textarea_set_one_line(o, true);
+            lv_obj_set_style_radius(o, 14, 0);
+            lv_obj_set_style_bg_color(o, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(o, 30, 0);
+            lv_obj_set_style_border_width(o, 0, 0);
+            lv_obj_set_style_text_color(o, lv_color_white(), 0);
+            lv_obj_set_style_text_font(o, font_px(20), 0);
+            lv_obj_set_style_pad_all(o, 14, 0);
+            lv_obj_add_event_cb(o, on_input, LV_EVENT_CLICKED, NULL);
+            lv_obj_add_event_cb(o, on_input, LV_EVENT_DELETE, NULL);
+        }
         else if (!strcmp(kind, "drop")) {
             /* a list that opens upward from its well */
             o = lv_dropdown_create(p);
@@ -214,7 +251,7 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         else if (!strcmp(k, "minW")) lv_obj_set_style_min_width(o, iv, 0);
         else if (!strcmp(k, "maxW")) lv_obj_set_style_max_width(o, iv, 0);
         else if (!strcmp(k, "h")) lv_obj_set_height(o, iv < 0 ? LV_SIZE_CONTENT : iv);
-        else if (!strcmp(k, "text")) { const char *s = JS_ToCString(c, v); if (s && lv_obj_check_type(o, &lv_label_class)) lv_label_set_text(o, s); if (s) JS_FreeCString(c, s); }
+        else if (!strcmp(k, "text")) { const char *s = JS_ToCString(c, v); if (s && lv_obj_check_type(o, &lv_label_class)) lv_label_set_text(o, s); else if (s && lv_obj_check_type(o, &lv_textarea_class)) lv_textarea_set_text(o, s); if (s) JS_FreeCString(c, s); }
         else if (!strcmp(k, "font")) lv_obj_set_style_text_font(o, font_px(iv), 0);
         else if (!strcmp(k, "color")) lv_obj_set_style_text_color(o, col, 0);
         else if (!strcmp(k, "textOpa")) lv_obj_set_style_text_opa(o, iv, 0);
@@ -234,6 +271,9 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         else if (!strcmp(k, "hidden")) { if (bv) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); }
         else if (!strcmp(k, "touch")) { if (bv) lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE); }
         else if (!strcmp(k, "center")) { if (bv) lv_obj_center(o); }
+        else if (!strcmp(k, "scroll")) { if (bv && lv_obj_check_type(o, &lv_label_class)) { lv_label_set_long_mode(o, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR); lv_obj_set_style_anim_duration(o, 12000, 0); } }
+        else if (!strcmp(k, "scrollY")) { if (bv) { lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(o, LV_DIR_VER); lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_AUTO); } else lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE); }
+        else if (!strcmp(k, "hint")) { const char *t = JS_ToCString(c, v); if (t && lv_obj_check_type(o, &lv_textarea_class)) lv_textarea_set_placeholder_text(o, t); if (t) JS_FreeCString(c, t); }
         else if (!strcmp(k, "dots")) { if (lv_obj_check_type(o, &lv_label_class)) lv_label_set_long_mode(o, bv ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP); }
         else if (!strcmp(k, "flow")) { const char *s = JS_ToCString(c, v);
             if (s) { lv_obj_set_flex_flow(o, !strcmp(s, "row") ? LV_FLEX_FLOW_ROW : !strcmp(s, "wrap") ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
@@ -340,6 +380,14 @@ static JSValue f_on(JSContext *c, JSValueConst self, int argc, JSValueConst *arg
     }
     return JS_UNDEFINED;
 }
+/* P.text(n): what has been typed into a line */
+static JSValue f_text(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t n = 0;
+    JS_ToInt32(c, &n, argv[0]);
+    lv_obj_t *o = n > 0 ? obj_of(n) : NULL;
+    return JS_NewString(c, o && lv_obj_check_type(o, &lv_textarea_class) ? lv_textarea_get_text(o) : "");
+}
 static JSValue f_del(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
     int32_t n = 0;
@@ -349,6 +397,7 @@ static JSValue f_del(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
 }
 static JSValue f_clear(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
+    keys = NULL;   /* the keyboard goes with everything else */
     lv_obj_clean(lv_layer_top());
     lv_obj_clean(lv_screen_active());
     return JS_UNDEFINED;
@@ -454,7 +503,7 @@ static void start_script(const char *src)
 {
     static const JSMallocFunctions mf = {m_calloc, m_malloc, m_free, m_realloc, m_size};
     static const JSCFunctionListEntry fns[] = {
-        JS_CFUNC_DEF("make", 2, f_make), JS_CFUNC_DEF("set", 2, f_set), JS_CFUNC_DEF("on", 2, f_on), JS_CFUNC_DEF("del", 1, f_del), JS_CFUNC_DEF("clear", 0, f_clear),
+        JS_CFUNC_DEF("make", 2, f_make), JS_CFUNC_DEF("set", 2, f_set), JS_CFUNC_DEF("on", 2, f_on), JS_CFUNC_DEF("del", 1, f_del), JS_CFUNC_DEF("text", 1, f_text), JS_CFUNC_DEF("clear", 0, f_clear),
         JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("font", 1, f_font), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
     rt = JS_NewRuntime2(&mf, NULL);
     JS_SetMaxStackSize(rt, 40 * 1024);
