@@ -1,6 +1,6 @@
 /* Daedalus look. Everything here reads theme variables that the design file sets (see applyTheme in core.js),
    so a different design changes the look without touching this file. */
-:root { --text: #fff; --font: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+:root { --text: #fff; --font: "D Inter", system-ui, sans-serif;
   --fill: rgba(255,255,255,.15); --fill-on: linear-gradient(155deg, rgba(255,222,140,.92), rgba(255,142,66,.86));
   --text-on: #2b1400; --glow-on: rgba(255,150,60,.5); --radius: 22px; --border: rgba(255,255,255,.4); --gap: 5px;
   --bw: 1px; --depth: 1; --fill-size: auto; --fill-base: rgba(255,255,255,.15); }

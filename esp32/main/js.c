@@ -10,6 +10,7 @@
  *   P.del(n)  P.clear()          take one thing away, or everything
  *   P.send(text)                 a message to Home Assistant's websocket, through the Workshop
  *   P.timer(fn, ms, again)       call fn later, or again and again; gives a number for P.cancel(n)
+ *   P.font(path)                 the font file to draw type from, from the Workshop; true when in use
  *   P.now()  P.log(text)         milliseconds since start; a line in the Workshop's log
  *   P.onha = fn(text)            a message from Home Assistant
  *   P.ondesign = fn(text)        the panel's design, at the start and whenever it changes
@@ -64,12 +65,16 @@ void js_load(const char *source) { post((ev_t){.type = EV_SCRIPT, .text = source
 /* ---------- things on the screen ---------- */
 extern const lv_image_dsc_t *wheel_image(void);   /* ui.c: the picture of the colour wheel, 220 across */
 #define WHEEL 220
+/* What an icon or a picture keeps for as long as it is on the screen. */
+typedef struct { lv_image_dsc_t dsc; uint8_t *px; uint32_t gen; } img_t;
+static uint32_t pic_gen;
 static lv_obj_t *obj_of(int n) { return n == 0 ? lv_screen_active() : n == -1 ? lv_layer_top() : n > 0 && n < MAX_OBJ ? objs[n] : NULL; }
 static void on_gone(lv_event_t *ev)
 {
     int n = (int)(intptr_t)lv_event_get_user_data(ev);
     if (n <= 0 || n >= MAX_OBJ) return;
     if (objs[n] && lv_obj_check_type(objs[n], &lv_slider_class)) heap_caps_free(lv_obj_get_user_data(objs[n]));   /* a bar keeps its own colours */
+    if (objs[n] && lv_obj_check_type(objs[n], &lv_image_class) && lv_obj_get_user_data(objs[n])) { img_t *im = lv_obj_get_user_data(objs[n]); heap_caps_free(im->px); heap_caps_free(im); }
     objs[n] = NULL;
     if (ctx && !JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
 }
@@ -87,7 +92,33 @@ static void on_touch(lv_event_t *ev)
         .value = lv_obj_check_type(o, &lv_slider_class) ? lv_slider_get_value(o) : lv_obj_check_type(o, &lv_dropdown_class) ? (int)lv_dropdown_get_selected(o) : 0,
         .what = c == LV_EVENT_SHORT_CLICKED ? "tap" : c == LV_EVENT_PRESSED ? "press" : c == LV_EVENT_PRESSING ? "drag" : c == LV_EVENT_RELEASED ? "release" : "value"});
 }
+/* The panel's font, as the Workshop serves it: one file, drawn at whatever size is asked for. Each size asked for
+ * is made once and kept. The built-in font stands behind it for the signs a text font does not have (play, power,
+ * the cross). Without a file, the built-in font is all there is, in its seven sizes. */
+static uint8_t *ttf;
+static size_t ttf_len;
+static struct { int px; lv_font_t *f; } sized[40];
+static const lv_font_t *built_in(int px);
 static const lv_font_t *font_px(int px)
+{
+    if (!ttf) return built_in(px);
+    if (px < 8) px = 8;
+    if (px > 400) px = 400;
+    int k = 0;
+    for (; k < 40 && sized[k].f; k++) if (sized[k].px == px) return sized[k].f;
+    if (k == 40) return built_in(px);
+    lv_font_t *f = lv_tiny_ttf_create_data(ttf, ttf_len, px);
+    if (!f) return built_in(px);
+    f->fallback = built_in(px);
+    sized[k].px = px; sized[k].f = f;
+    return f;
+}
+static void fonts_free(void)
+{
+    for (int k = 0; k < 40; k++) if (sized[k].f) { lv_tiny_ttf_destroy(sized[k].f); sized[k].f = NULL; }
+    heap_caps_free(ttf); ttf = NULL; ttf_len = 0;
+}
+static const lv_font_t *built_in(int px)
 {
     static const struct { int px; const lv_font_t *f; } fonts[] = {{48, &lv_font_montserrat_48}, {40, &lv_font_montserrat_40}, {32, &lv_font_montserrat_32},
         {28, &lv_font_montserrat_28}, {24, &lv_font_montserrat_24}, {20, &lv_font_montserrat_20}, {16, &lv_font_montserrat_16}};
@@ -119,6 +150,12 @@ static JSValue f_make(JSContext *c, JSValueConst self, int argc, JSValueConst *a
             lv_obj_set_style_border_width(m, 2, 0);
             lv_obj_set_style_border_color(m, lv_color_make(28, 30, 44), 0);
             lv_obj_remove_flag(m, LV_OBJ_FLAG_CLICKABLE);
+        }
+        else if (!strcmp(kind, "icon") || !strcmp(kind, "image")) {
+            /* an icon (P.set icon and size) or a picture (P.set src): empty until it is given one */
+            o = lv_image_create(p);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_user_data(o, heap_caps_calloc(1, sizeof(img_t), BIG));
         }
         else if (!strcmp(kind, "drop")) {
             /* a list that opens upward from its well */
@@ -161,7 +198,9 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
     lv_obj_t *o = n > 0 ? obj_of(n) : NULL;
     JSPropertyEnum *keys; uint32_t count;
     if (!o || argc < 2 || JS_GetOwnPropertyNames(c, &keys, &count, argv[1], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return JS_UNDEFINED;
-    int hue = 0, sat = 0; bool placed = false;
+    int hue = 0, sat = 0, isize = 0; bool placed = false, is_src = false;
+    static char what[1200];   /* an icon's outline, or where a picture is */
+    what[0] = 0;
     for (uint32_t i = 0; i < count; i++) {
         const char *k = JS_AtomToCString(c, keys[i].atom);
         JSValue v = JS_GetProperty(c, argv[1], keys[i].atom);
@@ -236,6 +275,12 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
             if (lv_obj_check_type(o, &lv_slider_class)) lv_obj_set_style_opa(o, bv ? 255 : 0, LV_PART_KNOB);
             else if (lv_obj_check_type(o, &lv_image_class) && lv_obj_get_child(o, 0)) { if (bv) lv_obj_remove_flag(lv_obj_get_child(o, 0), LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lv_obj_get_child(o, 0), LV_OBJ_FLAG_HIDDEN); }
         }
+        else if (!strcmp(k, "size")) isize = iv;
+        else if (!strcmp(k, "tint")) { lv_obj_set_style_image_recolor(o, col, 0); lv_obj_set_style_image_recolor_opa(o, 255, 0); }
+        else if ((!strcmp(k, "icon") || !strcmp(k, "src")) && lv_obj_check_type(o, &lv_image_class) && lv_obj_get_user_data(o)) {
+            const char *t = JS_ToCString(c, v);
+            if (t) { strlcpy(what, t, sizeof what); is_src = k[0] == 's'; JS_FreeCString(c, t); }
+        }
         else if (!strcmp(k, "hue")) { hue = iv; placed = true; }
         else if (!strcmp(k, "sat")) { sat = iv; placed = true; }
         else if (!strcmp(k, "options") && lv_obj_check_type(o, &lv_dropdown_class)) { const char *s = JS_ToCString(c, v); if (s) { lv_dropdown_set_options(o, s); JS_FreeCString(c, s); } }
@@ -251,6 +296,26 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         else if (!strcmp(k, "value")) { if (lv_obj_check_type(o, &lv_slider_class) && !lv_slider_is_dragged(o)) lv_slider_set_value(o, iv, LV_ANIM_OFF); }
         JS_FreeCString(c, k);
         JS_FreeValue(c, v);
+    }
+    if (what[0] && !is_src) {
+        /* an icon: its outline filled at this size; it takes the colour given as tint */
+        img_t *im = lv_obj_get_user_data(o);
+        int sz = isize > 0 ? isize : 24;
+        uint8_t *px = pic_icon(what, sz);
+        if (px) {
+            lv_image_set_src(o, NULL);
+            heap_caps_free(im->px);
+            im->px = px;
+            im->dsc = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = sz, .h = sz, .stride = sz}, .data_size = sz * sz, .data = px};
+            lv_obj_set_size(o, sz, sz);
+            lv_image_set_src(o, &im->dsc);
+        }
+    } else if (is_src) {
+        /* a picture: asked for now, shown when it has come; an empty src takes it away */
+        img_t *im = lv_obj_get_user_data(o);
+        im->gen = ++pic_gen;
+        if (what[0]) pic_load(n, im->gen, what, lv_obj_get_style_width(o, 0), lv_obj_get_style_height(o, 0));
+        else { lv_image_set_src(o, NULL); heap_caps_free(im->px); im->px = NULL; }
     }
     if (placed && lv_obj_check_type(o, &lv_image_class) && lv_obj_get_child(o, 0)) {
         float g = hue * 3.14159265f / 180, r = sat / 100.0f * (WHEEL / 2);
@@ -288,6 +353,20 @@ static JSValue f_clear(JSContext *c, JSValueConst self, int argc, JSValueConst *
     lv_obj_clean(lv_screen_active());
     return JS_UNDEFINED;
 }
+/* P.font(path): the font file to draw type from, fetched now; true when it is in use. Call it after P.clear(),
+ * before anything is drawn: what is on the screen uses the font it was made with. */
+static JSValue f_font(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *path = argc ? JS_ToCString(c, argv[0]) : NULL;
+    uint8_t *data = NULL; size_t len = 0;
+    lv_obj_clean(lv_layer_top());
+    lv_obj_clean(lv_screen_active());
+    fonts_free();
+    if (path && path[0] && net_get(path, &data, &len) && len > 1000 && (!memcmp(data, "\0\1\0\0", 4) || !memcmp(data, "OTTO", 4) || !memcmp(data, "true", 4))) { ttf = data; ttf_len = len; }
+    else heap_caps_free(data);
+    if (path) JS_FreeCString(c, path);
+    return JS_NewBool(c, ttf != NULL);
+}
 static JSValue f_send(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
     const char *s = JS_ToCString(c, argv[0]);
@@ -317,6 +396,23 @@ static JSValue f_cancel(JSContext *c, JSValueConst self, int argc, JSValueConst 
     JS_ToInt32(c, &k, argv[0]);
     if (k >= 0 && k < MAX_TIMER && timers[k].used) { JS_FreeValue(c, timers[k].fn); timers[k].used = false; }
     return JS_UNDEFINED;
+}
+
+/* A picture has come: shown, if its place still waits for this one. From the pictures' task. */
+void js_picture(int n, uint32_t gen, uint8_t *px, int w, int h)
+{
+    if (esp_lv_adapter_lock(-1) != ESP_OK) { heap_caps_free(px); return; }
+    lv_obj_t *o = n > 0 && n < MAX_OBJ ? objs[n] : NULL;
+    img_t *im = o && lv_obj_check_type(o, &lv_image_class) ? lv_obj_get_user_data(o) : NULL;
+    if (!im || im->gen != gen) heap_caps_free(px);
+    else {
+        lv_image_set_src(o, NULL);
+        heap_caps_free(im->px);
+        im->px = px;
+        im->dsc = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = w, .h = h, .stride = w * 2}, .data_size = w * h * 2, .data = px};
+        lv_image_set_src(o, &im->dsc);
+    }
+    esp_lv_adapter_unlock();
 }
 
 /* ---------- running it ---------- */
@@ -352,13 +448,14 @@ static void stop_script(void)
     for (int n = 0; n < MAX_OBJ; n++) if (!JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
     JS_FreeContext(ctx); JS_FreeRuntime(rt);
     ctx = NULL; rt = NULL;
+    fonts_free();
 }
 static void start_script(const char *src)
 {
     static const JSMallocFunctions mf = {m_calloc, m_malloc, m_free, m_realloc, m_size};
     static const JSCFunctionListEntry fns[] = {
         JS_CFUNC_DEF("make", 2, f_make), JS_CFUNC_DEF("set", 2, f_set), JS_CFUNC_DEF("on", 2, f_on), JS_CFUNC_DEF("del", 1, f_del), JS_CFUNC_DEF("clear", 0, f_clear),
-        JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
+        JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("font", 1, f_font), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
     rt = JS_NewRuntime2(&mf, NULL);
     JS_SetMaxStackSize(rt, 40 * 1024);
     ctx = JS_NewContext(rt);

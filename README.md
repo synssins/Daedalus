@@ -86,6 +86,13 @@ battery level of its device where the device reports one.
 
 The alarm panel button opens the arming modes that the Home Assistant alarm entity supports.
 
+### Fonts
+
+Five fonts are included and served by the Workshop: Inter, Nunito, Jost, Gelasio and JetBrains Mono. Panels use
+these on every device; no font of the device is used. A font file (TTF, OTF, WOFF) can be added in the theme
+editor and is then listed with the five. A theme saved with one of the earlier device fonts is shown in the
+nearest of the five.
+
 ### Editor
 
 ![Dashboard editor](docs/img/editor.jpg)
@@ -205,5 +212,8 @@ connect to the development instance.
 | `addon/renderer/` | Copy of `web/` served by the add-on |
 
 ## Credits
+
+Fonts in `web/fonts`: Inter, Nunito, Jost, Gelasio and JetBrains Mono, each under the SIL Open Font License; the licence
+of each is beside it. The files in `web/fonts/static` are fixed-weight copies made from them.
 
 Background photo in the screenshots: "Snowy mountains at dusk" by Nitish Meena, CC0, via Wikimedia Commons.

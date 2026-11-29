@@ -3,14 +3,14 @@
 'use strict';
 const fs = require('fs'), vm = require('vm');
 const things = {}, sent = [], logs = [], handlers = {};
-let next = 1;
+let next = 1, fontAsked = null;
 const P = {w: 1024, h: 600, firmware: 'test',
   make(kind, parent) { const n = next++; things[n] = {kind, parent, props: {}}; return n; },
   set(n, props) { Object.assign(things[n].props, props); },
   on(n, fn) { handlers[n] = fn; },
   del(n) { const gone = k => { for (const c in things) if (things[c].parent === +k) gone(c); delete things[k]; delete handlers[k]; }; gone(n); }, clear() { for (const k in things) delete things[k]; },
   send(text) { sent.push(JSON.parse(text)); }, log(text) { logs.push(text); },
-  timer() { return 0; }, cancel() {}, now() { return Date.now(); }};
+  font(p) { fontAsked = p; return false; }, timer() { return 0; }, cancel() {}, now() { return Date.now(); }};
 vm.runInNewContext(fs.readFileSync(__dirname + '/../web/mcu.js', 'utf8'), {P});
 let bad = 0;
 const ok = (name, pass, got) => { console.log((pass ? 'ok   ' : 'FAIL ') + name + (pass ? '' : ' ' + JSON.stringify(got))); if (!pass) bad++; };
@@ -22,9 +22,13 @@ const design = {grid: {cols: 64, rows: 48}, start: 'home', theme: {background: {
     {type: 'entity', x: 52, y: 12, w: 10, h: 8, entity: 'lock.fake_door', name: 'Door'}]},
   {id: 'two', tiles: [{type: 'action', x: 2, y: 2, w: 10, h: 8, service: 'scene.turn_on', entity: 'scene.fake_movie', name: 'Movie'}]}]};
 P.ondesign(JSON.stringify(design));
+const nothingYet = sent.length === 0;
+P.onha(JSON.stringify({type: 'auth_ok'}));
 // which box belongs to which entity: boxes are made in design order, one per tile
 const tileEntity = {}; { const order = design.pages.flatMap(p => p.tiles), boxes = Object.keys(things).filter(n => things[n].kind === 'box' && handlers[n] && labels(n).length === 2); boxes.forEach((n, i) => { tileEntity[n] = order[i].entity || order[i].type; }); }
+ok('the font file of the theme is asked for: the first of the five when the theme names none', fontAsked === '/renderer/fonts/static/Inter-600.ttf', fontAsked);
 ok('the design is drawn and reported', /drew 6 buttons, 1024x600/.test(logs[0] || ''), logs);
+ok('nothing is sent before Home Assistant has let the panel in', nothingYet, sent);
 ok('only the entities the design shows are asked for, and the clock', sent[0].type === 'subscribe_entities' && sent[0].entity_ids.length === 4 && sent[1].type === 'render_template', sent);
 const SUB = sent[0].id, CLK = sent[1].id;
 P.onha(JSON.stringify({id: SUB, type: 'event', event: {a: {'light.fake_lamp': {s: 'on', a: {brightness: 128, friendly_name: 'Fake Lamp'}}, 'media_player.fake_hifi': {s: 'playing', a: {media_title: 'Night Drive', media_artist: 'The Made Ups'}}, 'lock.fake_door': {s: 'locked', a: {}}}}}));
@@ -79,14 +83,14 @@ press(top()[0], '');
 ok('back returns to the group', within(top()[0], 'wheel').length === 1, within(top()[0], 'label').map(text));
 press(top()[0], '');
 ok('the cross closes the popup', top().length === 0, top());
-const buttons = Object.keys(things).filter(n => things[n].parent === +hifi && things[n].kind === 'box');
+const buttons = Object.keys(things).filter(n => things[n].parent === +hifi && things[n].kind === 'box' && handlers[n]);   // its round buttons; the picture's box takes no touch
 sent.length = 0; handlers[buttons[2]]('tap');
 ok('a player\'s third button is next', buttons.length === 3 && sent[0].service === 'media_next_track' && sent[0].target.entity_id === 'media_player.fake_hifi', sent);
 // the other popups, each from an invented entity put on the lamp's tile
 const open = (entity, state, attrs) => { P.onha(JSON.stringify({id: SUB, type: 'event', event: {a: {[entity]: {s: state, a: attrs}}}})); design.pages[0].tiles[1].entity = entity; design.pages[0].tiles[1].name = 'Thing'; };
 const reopen = (entity, state, attrs) => {
   const d = JSON.parse(JSON.stringify(design)); d.pages[0].tiles[1] = {type: 'entity', x: 2, y: 12, w: 14, h: 11, entity, name: 'Thing'};
-  P.ondesign(JSON.stringify(d));
+  P.ondesign(JSON.stringify(d)); P.onha(JSON.stringify({type: 'auth_ok'}));
   const sub = sent.filter(m => m.type === 'subscribe_entities').pop().id;
   P.onha(JSON.stringify({id: sub, type: 'event', event: {a: {[entity]: {s: state, a: attrs}}}}));
   const box = Object.keys(things).find(n => things[n].kind === 'box' && handlers[n] && within(n, 'label').some(k => things[k].props.text === 'Thing'));
@@ -128,4 +132,18 @@ ok('vacuum: its actions and fan speed', ['Start', 'Dock'].every(w => within(p, '
 p = reopen('number.fake_level', '40', {min: 0, max: 200, step: 10, unit_of_measurement: 'ppm'});
 handlers[within(p, 'slider')[0]]('release', 0, 0, 120);
 ok('number: a bar over its range', sent[0].service === 'set_value' && sent[0].service_data.value === 120 && within(p, 'label').some(k => things[k].props.text === '120 ppm'), {sent, labels: within(p, 'label').map(text)});
+// icons and pictures: the engine runs with the tablet's icon outlines in front of it
+{ const things2 = {}, h2 = {}; let n2 = 1;
+  const P2 = Object.assign({}, P, {make(kind, parent) { const n = n2++; things2[n] = {kind, parent, props: {}}; return n; }, set(n, props) { Object.assign(things2[n].props, props); }, on(n, fn) { h2[n] = fn; },
+    del() {}, clear() { for (const k in things2) delete things2[k]; }, send(text) { sent.push(JSON.parse(text)); }});
+  sent.length = 0;
+  vm.runInNewContext(['var window = {};', fs.readFileSync(__dirname + '/../web/icons.js', 'utf8'), fs.readFileSync(__dirname + '/../web/mcu.js', 'utf8')].join(String.fromCharCode(10)), {P: P2});
+  P2.ondesign(JSON.stringify(design)); P2.onha(JSON.stringify({type: 'auth_ok'}));
+  const sub = sent.filter(m => m.type === 'subscribe_entities').pop().id, icons = Object.keys(things2).filter(n => things2[n].kind === 'icon' && things2[n].props.icon);
+  ok('tiles carry their icons, in the colour of their words', icons.length >= 3 && icons.every(n => /^M/.test(things2[n].props.icon) && things2[n].props.size > 10), icons.map(n => things2[n].props.size));
+  P2.onha(JSON.stringify({id: sub, type: 'event', event: {a: {'light.fake_lamp': {s: 'on', a: {}}, 'media_player.fake_hifi': {s: 'playing', a: {media_title: 'Song', entity_picture: '/api/media_player_proxy/media_player.fake_hifi?token=x'}}}}}));
+  const lampIcon = Object.keys(things2).find(n => things2[n].kind === 'icon' && things2[things2[n].parent].props.bgOpa === 232), img = Object.keys(things2).find(n => things2[n].kind === 'image');
+  ok('a lit tile darkens its icon with its words', lampIcon && things2[lampIcon].props.tint === 0x2b1400, lampIcon && things2[lampIcon].props);
+  ok('the tile of a player asks for the picture of what plays, at the size of its place', img && things2[img].props.src === '/api/media_player_proxy/media_player.fake_hifi?token=x' && things2[img].props.hidden === false && things2[img].props.w > 40 && things2[img].props.h > 40, img && things2[img].props);
+}
 console.log(bad ? bad + ' failed' : 'all passed'); process.exit(bad ? 1 : 0);

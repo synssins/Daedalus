@@ -6,6 +6,10 @@
  * through the Workshop (send, onha), timers, and the panel's design (ondesign). See esp32/main/js.c. */
 'use strict';
 var S = {states: {}, asked: {}, subs: {}, clockId: 0, design: null, tiles: [], pages: [], page: 0, id: 10, clock: ''};
+// The icons are the tablet's own: one outline each, by the names Home Assistant uses. The Workshop puts them in front of this file.
+var ICONS = (typeof window !== 'undefined' && window.HP_ICONS) || {};
+var DOMAIN_ICON = {light: 'lightbulb', switch: 'power', fan: 'power', input_boolean: 'power', cover: 'garage', lock: 'lock', alarm_control_panel: 'shield', vacuum: 'robot-vacuum', lawn_mower: 'robot-vacuum',
+  media_player: 'play', camera: 'video', scene: 'star', script: 'star', button: 'gesture-tap', input_button: 'gesture-tap', climate: 'thermometer', person: 'account-multiple', weather: 'weather-cloudy'};
 var WHITE = 0xffffff, ON_TOP = 0xffde8c, ON_FOOT = 0xff8e42, ON_TEXT = 0x2b1400;
 
 // ---------- Home Assistant ----------
@@ -79,6 +83,11 @@ function show(x) {
   P.set(x.n, {text: name});
   P.set(x.l, {text: line});
   if (!x.flat) P.set(x.box, lit ? {bg: ON_TOP, grad: ON_FOOT, bgOpa: 232, color: ON_TEXT} : {bg: S.fill, bgOpa: S.fillOpa, color: WHITE});
+  if (x.icon) P.set(x.icon, {tint: lit ? ON_TEXT : WHITE});
+  if (x.art) {
+    var pic = (s && s.attributes.entity_picture) || '';
+    if (pic !== x.pic) { x.pic = pic; P.set(x.art, {w: x.artW, h: x.artH, src: pic, hidden: !pic}); P.set(x.sign, {hidden: !!pic}); }
+  }
   P.set(x.box, {opa: s && !known ? 140 : 255});
   if (x.play) P.set(x.play, {text: s && s.state === 'playing' ? '' : ''});
 }
@@ -97,10 +106,10 @@ function mb(parent, text, fn, small) {
 }
 var lit = function (b, on) { P.set(b, on ? {bg: 0xffbe64, bgOpa: 235, color: ON_TEXT} : {bg: WHITE, bgOpa: 36, color: WHITE}); };
 /** A round button with a sign on it, at the head of the popup. Buttons added later go left of the cross, in the order they are made. */
-function rb(sign, fn, parent) {
+function rb(sign, fn, parent, size) {
   var b = P.make('box', parent || pop.tools), l = P.make('label', b);
-  P.set(b, {w: 56, h: 56, radius: -1, bg: WHITE, bgOpa: 36, pressOpa: 90});
-  P.set(l, {text: sign, font: 24, center: true});
+  P.set(b, {w: size || 56, h: size || 56, radius: -1, bg: WHITE, bgOpa: 36, pressOpa: 90});
+  P.set(l, {text: sign, font: size && size < 50 ? 20 : 24, center: true});
   signOf[b] = l;
   P.on(b, function (what) { if (what === 'tap') { popTouch(); fn(); } });
   return b;
@@ -299,18 +308,22 @@ function mediaPop(e, name) {
   var svc = function (x, data) { call('media_player', x, e, data); }, body = popOpen(name, 'row'), a = S.states[e].attributes, f = a.supported_features || 0;
   var power = f & 384 ? rb(SYM.power, function () { svc('toggle'); }) : 0;
   var vol = f & 4 ? slider(body, LVL, 0, 100, 1, function () { var v = attr(e, 'volume_level'); return v == null ? null : Math.round(v * 100); }, function (v) { svc('volume_set', {volume_level: v / 100}); }) : null;
-  var side = sideBox(body), row = P.make('box', side), play = 0, mute = 0;
-  P.set(row, {w: -100, h: -1, flow: 'row', gap: 12, middle: true});
-  if (f & 16) rb('\uF048', function () { svc('media_previous_track'); }, row);
-  if (f & 16385) play = rb('\uF04B', function () { svc('media_play_pause'); }, row);
-  if (f & 32) rb('\uF051', function () { svc('media_next_track'); }, row);
-  if (f & 8) mute = rb('\uF026', function () { svc('volume_mute', {is_volume_muted: !attr(e, 'is_volume_muted')}); }, row);
+  var side = sideBox(body), art = P.make('image', side), shown = null, row = P.make('box', side), play = 0, mute = 0;
+  P.set(art, {w: 220, h: 220, hidden: true});
+  // up to four buttons share the column's 220: sized so that all of them fit
+  var count = (f & 16 ? 1 : 0) + (f & 16385 ? 1 : 0) + (f & 32 ? 1 : 0) + (f & 8 ? 1 : 0), bs = Math.min(56, Math.floor((220 - (count - 1) * 10) / (count || 1)));
+  P.set(row, {w: -100, h: -1, flow: 'row', gap: 10, middle: true});
+  if (f & 16) rb('\uF048', function () { svc('media_previous_track'); }, row, bs);
+  if (f & 16385) play = rb('\uF04B', function () { svc('media_play_pause'); }, row, bs);
+  if (f & 32) rb('\uF051', function () { svc('media_next_track'); }, row, bs);
+  if (f & 8) mute = rb('\uF026', function () { svc('volume_mute', {is_volume_muted: !attr(e, 'is_volume_muted')}); }, row, bs);
   var src = f & 2048 && (a.source_list || []).length ? dropdown(side, function () { return attr(e, 'source_list') || []; }, function (x) { svc('select_source', {source: x}); }) : null;
   var mode = f & 65536 && (a.sound_mode_list || []).length ? dropdown(side, function () { return attr(e, 'sound_mode_list') || []; }, function (x) { svc('select_sound_mode', {sound_mode: x}); }) : null;
   var playSign = play ? signOf[play] : 0;
   finish(function () {
     var x = S.states[e]; if (!x) return 'Not found';
-    var t = x.attributes;
+    var t = x.attributes, pic = t.entity_picture || '';
+    if (pic !== shown) { shown = pic; P.set(art, {w: 220, h: 220, src: pic, hidden: !pic}); }
     if (vol) vol();
     if (power) lit(power, x.state !== 'off' && x.state !== 'standby');
     if (playSign) P.set(playSign, {text: x.state === 'playing' ? '\uF04C' : '\uF04B', center: true});
@@ -514,6 +527,12 @@ function build() {
   var fill = colour(tt.fill, [WHITE, 38]), back = colour((th.background || {}).color, [0x141a5c, 255]);
   S.fill = fill[0]; S.fillOpa = fill[1]; S.tiles = []; S.pages = []; S.page = 0;
   P.clear();
+  // Fonts come with Daedalus, never from the device: the theme names one of the five, or a font file put in through
+  // the Workshop. A panel saved when fonts were the device's own is given the nearest of the five.
+  var fv = th.font || tt.font || '', FILE = /.(ttf|otf)$/i;
+  var fn = !fv ? 'Inter' : ['Inter', 'Nunito', 'Jost', 'Gelasio', 'JetBrainsMono'].indexOf(fv) >= 0 || FILE.test(fv) ? fv : /Rounded/.test(fv) ? 'Nunito' : /Futura/.test(fv) ? 'Jost' : /Georgia/.test(fv) ? 'Gelasio' : /Menlo/.test(fv) ? 'JetBrainsMono' : 'Inter';
+  var path = FILE.test(fn) ? '/assets/' + fn : '/renderer/fonts/static/' + fn + '-600.ttf';
+  if (P.font && (path !== S.fontPath || !S.ttf)) { S.fontPath = path; S.ttf = P.font(path); }   // asked for again while it has not come
   var scr = P.make('box', 0);
   P.set(scr, {x: 0, y: 0, w: P.w, h: P.h, bg: back[0], bgOpa: 255});
   d.pages.forEach(function (pg, k) {
@@ -525,27 +544,47 @@ function build() {
       var x = Math.floor(t.x * cw) + gap, y = Math.floor(t.y * ch) + gap, w = Math.floor(t.w * cw) - 2 * gap, h = Math.floor(t.h * ch) - 2 * gap;
       var clock = t.type === 'clock', media = t.type === 'media', flat = !!t.flat || t.type === 'label';
       // the size of the words follows the tile, as on a tablet
-      var u = Math.max(14, Math.min(64, Math.floor(Math.min(h * .2, w * .11))));
-      if (clock) u = Math.floor(Math.min(h * .5, w * .22));
-      var pad = Math.max(8, Math.min(18, Math.floor(u / 2))), small = clock ? Math.floor(u * .4) : Math.floor(u * .75);
-      var box = P.make('box', pn), n = P.make('label', box), l = P.make('label', box), rec = {t: t, box: box, n: n, l: l, flat: flat};
+      var u = Math.max(11, Math.min(h * .2, w * .11, 64));
+      var box = P.make('box', pn), rec = {t: t, box: box, flat: flat};
       P.set(box, {x: x, y: y, w: w, h: h, radius: radius, clip: true, sink: 2});
       if (!flat) P.set(box, {border: WHITE, borderW: 1, borderOpa: 80});
-      var lineH = function (px) { return Math.round((px >= 48 ? 48 : px >= 40 ? 40 : px >= 32 ? 32 : px >= 28 ? 28 : px >= 24 ? 24 : px >= 20 ? 20 : px >= 16 ? 16 : 14) * 1.2); };
-      var both = lineH(u) + lineH(small), top = media ? pad : clock ? Math.floor((h - both) / 2) : h - pad - both;   // name and state sit at the foot of a button
-      if (top < 2) top = 2;
-      P.set(n, {x: pad, y: top, w: w - 2 * pad, h: lineH(u), font: u, dots: true});
-      P.set(l, {x: pad, y: top + lineH(u), w: w - 2 * pad, h: lineH(small), font: small, textOpa: 214, dots: true});
-      if (media) {
-        // a player's back, play or pause, forward: three round buttons at the foot of its tile
-        var bs = Math.max(36, Math.min(84, h - top - both - 2 * pad));
+      // the height of a line of type: any size from the panel's font file; one of seven from the built-in font
+      var lineH = function (px) { return S.ttf ? Math.round(Math.floor(px) * 1.22) : Math.round((px >= 48 ? 48 : px >= 40 ? 40 : px >= 32 ? 32 : px >= 28 ? 28 : px >= 24 ? 24 : px >= 20 ? 20 : px >= 16 ? 16 : 14) * 1.2); };
+      var words2 = function (parent, left, top, width, big, small) {   // a name and a line under it
+        rec.n = P.make('label', parent); rec.l = P.make('label', parent);
+        P.set(rec.n, {x: left, y: top, w: width, h: lineH(big), font: Math.floor(big), dots: true});
+        P.set(rec.l, {x: left, y: top + lineH(big), w: width, h: lineH(small), font: Math.floor(small), textOpa: 214, dots: true});
+        return lineH(big) + lineH(small);
+      };
+      if (clock) {
+        // the time as large as the tile allows, the date under it, both in the middle of its height
+        var big = Math.min(h * .5, w * .22), both = lineH(big) + lineH(big * .4);
+        words2(box, Math.floor(u * .4), Math.max(2, Math.floor((h - both) / 2)), w - Math.floor(u * .8), big, big * .4);
+      } else if (media) {
+        // a player: the picture of what plays, its title, and back, play or pause, forward. The picture sits beside
+        // the words only on a tile wide enough to leave them room; otherwise it goes on top.
+        var mp = Math.floor(u * .5), tall = w < h * 1.8, bs = Math.floor(Math.min(u * 2.1, 84)), textH = lineH(u) + lineH(u * .76);
+        var side = tall ? Math.max(24, h - 3 * mp - textH - bs - mp) : h - 2 * mp, artW = tall ? w - 2 * mp : side;
+        var art = P.make('box', box), sign = P.make('icon', art), img = P.make('image', art);
+        P.set(art, {x: mp, y: mp, w: artW, h: side, radius: Math.floor(radius * .6), clip: true, bg: 0, bgOpa: 64, border: WHITE, borderW: 1, borderOpa: 76});
+        if (ICONS.play) P.set(sign, {size: Math.floor(Math.min(artW, side) * .4), icon: ICONS.play, tint: WHITE, opa: 150, center: true});
+        P.set(img, {x: 0, y: 0, w: artW, h: side, hidden: true});
+        rec.art = img; rec.artW = artW; rec.artH = side; rec.sign = sign; rec.pic = null;
+        var left = tall ? mp : mp + artW + Math.floor(u * .6), top = tall ? mp + side + mp : mp, width = w - left - mp;
+        words2(box, left, top, width, u, u * .76);
         ['media_previous_track', 'media_play_pause', 'media_next_track'].forEach(function (svc, i) {
-          var b = P.make('box', box), sym = P.make('label', b);
-          P.set(b, {x: pad + i * (bs + pad), y: h - pad - bs, w: bs, h: bs, radius: -1, bg: 0, bgOpa: 56, pressOpa: 110});
-          P.set(sym, {text: ['', '', ''][i], font: Math.floor(bs * .4), center: true});
-          P.on(b, function (what) { if (what === 'tap') call('media_player', svc, t.entity); });
+          var bt = P.make('box', box), sym = P.make('label', bt);
+          P.set(bt, {x: left + i * (bs + Math.floor(u * .4)), y: h - mp - bs, w: bs, h: bs, radius: -1, bg: WHITE, bgOpa: 46, pressOpa: 110});
+          P.set(sym, {text: ['\uF048', '\uF04B', '\uF051'][i], font: Math.floor(bs * .4), center: true});
+          P.on(bt, function (what) { if (what === 'tap') call('media_player', svc, t.entity); });
           if (i === 1) rec.play = sym;
         });
+      } else {
+        // a button: its icon at the head, its name and state at the foot
+        var pad = Math.floor(u * .55), small = u * .76, foot = lineH(u) + lineH(small), dom = domain(t.entity);
+        var name = flat ? null : t.icon || DOMAIN_ICON[dom] || (t.type === 'nav' ? 'chevron-right' : t.type === 'action' ? 'star' : 'lightbulb');
+        if (name && ICONS[name] && h > foot + u * 1.55 + pad) { rec.icon = P.make('icon', box); P.set(rec.icon, {x: pad, y: pad, size: Math.round(u * 1.55), icon: ICONS[name], tint: WHITE}); }
+        words2(box, pad, Math.max(2, h - pad - foot), w - 2 * pad, u, small);
       }
       P.on(box, function (what) { if (what === 'tap') tap(rec); });
       S.tiles.push(rec);
@@ -555,5 +594,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h);
 }
-var VERSION = '0.4';
-P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); subscribe(); };
+var VERSION = '0.9';
+P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

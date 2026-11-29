@@ -6,9 +6,11 @@
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
 #include "esp_event.h"
 #include "esp_https_ota.h"
 #include "esp_ota_ops.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -159,6 +161,32 @@ static int http_json(const char *path, const char *body, char **out)
     esp_http_client_cleanup(h);
     return status;
 }
+/* The bytes of a picture: a path is asked of the Workshop, which fetches it from Home Assistant; a whole address is
+ * asked for directly. Up to 2 MB. */
+bool net_get(const char *src, uint8_t **out, size_t *len)
+{
+    char url[1300];
+    bool whole = !strncmp(src, "http", 4);
+    if (whole) strlcpy(url, src, sizeof url); else snprintf(url, sizeof url, "http://%s:%d%s", host, port, src);
+    esp_http_client_config_t c = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size_tx = 2048};
+    esp_http_client_handle_t h = esp_http_client_init(&c);
+    bool ok = false;
+    *out = NULL; *len = 0;
+    if (h && esp_http_client_open(h, 0) == ESP_OK) {
+        int64_t total = esp_http_client_fetch_headers(h);
+        size_t cap = total > 0 ? (size_t)total + 1 : 65536, got = 0;
+        uint8_t *buf = esp_http_client_get_status_code(h) == 200 && cap < 2 * 1024 * 1024 ? heap_caps_malloc(cap, BIG) : NULL;
+        while (buf) {
+            if (got + 1 >= cap) { if (cap >= 2 * 1024 * 1024) break; cap *= 2; uint8_t *more = heap_caps_realloc(buf, cap, BIG); if (!more) break; buf = more; }
+            int r = esp_http_client_read(h, (char *)buf + got, cap - got - 1);
+            if (r <= 0) break;
+            got += r;
+        }
+        if (buf && got) { *out = buf; *len = got; ok = true; } else heap_caps_free(buf);
+    }
+    if (h) esp_http_client_cleanup(h);
+    return ok;
+}
 static void tell(const char *text)   /* a line in the Workshop's log, so a panel on the wall can be diagnosed from there */
 {
     cJSON *j = cJSON_CreateObject(); char *out, *s;
@@ -215,7 +243,10 @@ static void put(const char *text, bool log)
     memcpy(s + (log ? 1 : 0), text, n + 1);
     if (xQueueSend(outbox, &s, 0) != pdTRUE) cJSON_free(s);
 }
-void net_ha_send(const char *text) { put(text, false); }
+/* Home Assistant takes one thing first on a new connection: the panel's key. Whatever the script wants to say
+ * before the panel has been let in is not sent, or the connection would be refused. */
+static volatile bool let_in;
+void net_ha_send(const char *text) { if (let_in) put(text, false); }
 void net_tell_later(const char *text) { put(text, true); }
 static void sender(void *arg)
 {
@@ -313,7 +344,7 @@ static void on_ha_message(const char *text)
         cJSON_AddStringToObject(j, "type", "auth"); cJSON_AddStringToObject(j, "access_token", key);
         ws_send(j);
     } else if (!strcmp(type, "auth_invalid")) xEventGroupSetBits(flags, REFUSED);
-    else if (scripted) js_ha(text);   /* everything after signing in is the engine's business */
+    else if (scripted) { if (!strcmp(type, "auth_ok")) let_in = true; js_ha(text); }   /* everything after signing in is the engine's business */
     else if (!strcmp(type, "auth_ok")) subscribe();
     else if (!strcmp(type, "event")) {
         cJSON *ev = cJSON_GetObjectItem(m, "event");
@@ -348,6 +379,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *data)
 static void sockets(bool up)
 {
     char url[220];
+    let_in = false;
     if (ha_ws) { esp_websocket_client_stop(ha_ws); esp_websocket_client_destroy(ha_ws); ha_ws = NULL; }
     if (ev_ws) { esp_websocket_client_stop(ev_ws); esp_websocket_client_destroy(ev_ws); ev_ws = NULL; }
     if (!up) return;
@@ -409,8 +441,9 @@ static int load_design(void)
         if (!cJSON_IsObject(d)) ui_status("No panel is assigned to this device in Daedalus Workshop");
         sockets(true);
         my_build(build);
-        snprintf(line, sizeof line, "engine esp32 %s build %s, drew %d buttons, %dx%d", FW_VERSION, build, ui_tile_count(), PANEL_W, PANEL_H);
+        snprintf(line, sizeof line, "engine esp32 %s build %s, drew %d buttons, %dx%d, start reason %d, up %d s", FW_VERSION, build, ui_tile_count(), PANEL_W, PANEL_H, (int)esp_reset_reason(), (int)(esp_timer_get_time() / 1000000));
         tell(line);
+        { static bool told; char crash[220]; if (!told) { told = true; crash_line(crash, sizeof crash); if (crash[0]) tell(crash); } }
         /* a firmware that got this far works: it is kept. One that does not is given up for the one before it. */
         esp_ota_mark_app_valid_cancel_rollback();
     }

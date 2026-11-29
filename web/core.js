@@ -7,6 +7,24 @@ const HP = window.HP = Object.assign(window.HP || {}, {tiles: {}, icons: window.
 HP.tile = (name, def) => { HP.tiles[name] = def; };
 /** Pictures named in a design live on the server; without one, in the app bundle. */
 HP.asset = p => !p || /^(https?:|data:)/.test(p) || !HP.server ? p : HP.server + '/' + p.replace(/^\//, '');
+/** Fonts come with Daedalus, never from the device, so a panel looks the same on every one. A theme names its font:
+ *  one of the five that ship, or a font file put in through the Workshop. A panel saved when fonts were the
+ *  device's own is given the nearest of the five. */
+HP.FONTS = ['Inter', 'Nunito', 'Jost', 'Gelasio', 'JetBrainsMono'];
+const FONT_FILE = /\.(ttf|otf|woff2?)$/i, fontFaces = {}, HERE = ((document.currentScript || {}).src || '').replace(/[^/]*$/, '');
+HP.fontName = v => !v ? 'Inter' : HP.FONTS.includes(v) || FONT_FILE.test(v) ? v : /Rounded/.test(v) ? 'Nunito' : /Futura/.test(v) ? 'Jost' : /Georgia/.test(v) ? 'Gelasio' : /Menlo/.test(v) ? 'JetBrainsMono' : 'Inter';
+HP.font = v => {
+  const name = HP.fontName(v), family = 'D ' + name.replace(/[^A-Za-z0-9]/g, ' ').trim();
+  // from the Workshop where there is one; beside this script otherwise (the Studio's own pages, the demo pages)
+  const file = FONT_FILE.test(name) ? HP.asset('assets/' + name) : HP.server ? HP.asset('renderer/fonts/' + name + '.ttf') : HERE + 'fonts/' + name + '.ttf';
+  if (!fontFaces[family]) {
+    fontFaces[family] = 1;
+    const st = document.createElement('style');
+    st.textContent = `@font-face { font-family: "${family}"; src: url("${file}"); font-weight: 100 900; font-display: swap; }`;
+    document.head.append(st);
+  }
+  return `"${family}", system-ui, sans-serif`;
+};
 
 const $ = id => document.getElementById(id);
 const S = HP.S;
@@ -81,7 +99,7 @@ function lookVars(s) {
   }
   const px = {radius: '--radius', gap: '--gap', borderWidth: '--bw'}, plain = {fillOn: '--fill-on', text: '--text', textOn: '--text-on', border: '--border', glowOn: '--glow-on', glow: '--glow', font: '--font', depth: '--depth'};
   for (const k in px) if (s[k] != null) v[px[k]] = s[k] + 'px';
-  for (const k in plain) if (s[k] != null && s[k] !== '') v[plain[k]] = String(s[k]);
+  for (const k in plain) if (s[k] != null && s[k] !== '') v[plain[k]] = k === 'font' ? HP.font(s[k]) : String(s[k]);
   return v;
 }
 /** The parts of a look that are not a single value: the kind of shadow, the shape, lit edge and frosting. */
@@ -116,6 +134,7 @@ function applyTheme(th) {
   LOOK_VARS.forEach(k => r.removeProperty(k));
   const vars = lookVars(Object.assign({text: th.text, font: th.font}, t));
   for (const k in vars) r.setProperty(k, vars[k]);
+  if (!vars['--font']) r.setProperty('--font', HP.font(''));   // a theme that names no font has the first of the five
   document.body.classList.toggle('noglass', t.glass === false);
   document.body.classList.toggle('norim', t.rim === false);
   HP.night = null;  // forces the backdrop to be drawn

@@ -58,3 +58,7 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # the colour bar of a light runs through the whole rainbow
 CONFIG_LV_GRADIENT_MAX_STOPS=8
+
+# type is drawn from a font file the Workshop serves, at any size
+CONFIG_LV_USE_TINY_TTF=y
+CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=256

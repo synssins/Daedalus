@@ -2,9 +2,11 @@
  * registers, is approved there, gets its design from it and talks to Home Assistant through it. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include "cJSON.h"
 
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.7.1"
 #define PANEL_W 1024   /* the glass as it is built; the picture may be turned on it */
 #define PANEL_H 600
 extern int scr_w, scr_h;   /* the picture as it is drawn now */
@@ -27,6 +29,14 @@ void js_load(const char *source);       /* run this engine; NULL stops the one r
 void js_design(const char *text);       /* the panel's design, for the engine */
 void js_ha(const char *text);           /* a message from Home Assistant, for the engine */
 bool js_active(void);
+void js_picture(int n, uint32_t gen, uint8_t *px, int w, int h);   /* a picture has come; taken over or freed */
+
+void crash_line(char *out, size_t cap);   /* crash.c: the crash before this start, or empty */
+
+/* pic.c: icons and pictures */
+uint8_t *pic_icon(const char *path, int size);                       /* an SVG outline filled, size by size, 0 to 255 */
+void pic_load(int n, uint32_t gen, const char *src, int w, int h);   /* fetch and decode, then js_picture */
+bool net_get(const char *src, uint8_t **out, size_t *len);           /* net.c: the bytes of a picture */
 void ha_call(const char *domain, const char *service, const char *entity, cJSON *data);  /* data is taken over */
 
 /* ui.c: every function here takes the screen lock itself */

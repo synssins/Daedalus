@@ -277,8 +277,12 @@ function viewPanel() {
 const STARTER = () => { const b = uid(), g = uid(); return {id: uid(), name: 'My theme', background: b, button: g,
   backgrounds: [{id: b, name: 'Dusk', image: 'assets/dusk.svg', color: '#141a5c', dim: 0.04}],
   buttons: [{id: g, name: 'Glass', style: {fill: 'rgba(255,255,255,.15)', radius: 22, border: 'rgba(255,255,255,.4)', borderWidth: 1, rim: true, glass: true, depth: 1}}]}; };
-const FONTS = [['', 'Tablet default'], ['"Avenir Next", "Segoe UI", sans-serif', 'Avenir'], ['"Helvetica Neue", Arial, sans-serif', 'Helvetica'], ['"SF Pro Rounded", "Arial Rounded MT Bold", sans-serif', 'Rounded'],
-  ['Georgia, "Times New Roman", serif', 'Georgia'], ['"Gill Sans", "Trebuchet MS", sans-serif', 'Gill Sans'], ['Futura, "Century Gothic", sans-serif', 'Futura'], ['Menlo, Consolas, monospace', 'Menlo']];
+// The five fonts that come with Daedalus, then any font file among the Workshop's pictures and files.
+const FONTS = [['', 'Inter'], ['Nunito', 'Nunito'], ['Jost', 'Jost'], ['Gelasio', 'Gelasio'], ['JetBrainsMono', 'JetBrains Mono']];
+const FONT_FILE = /\.(ttf|otf|woff2?)$/i;
+const fonts = () => [...FONTS, ...((A.state && A.state.assets) || []).filter(n => FONT_FILE.test(n)).map(n => [n, n.replace(FONT_FILE, '')])];
+/** The value of the list for a look's font: a panel saved with a device's own font shows the one of the five it is given. */
+const fontValue = v => !v || v === 'Inter' ? '' : fonts().some(f => f[0] === v) ? v : /Rounded/.test(v) ? 'Nunito' : /Futura/.test(v) ? 'Jost' : /Georgia/.test(v) ? 'Gelasio' : /Menlo/.test(v) ? 'JetBrainsMono' : '';
 const SHADOWS = [['', 'Drop'], ['soft', 'Soft'], ['clay', 'Clay'], ['hard', 'Hard'], ['glow', 'Glow'], ['none', 'None']];
 // Ready-made button designs, after styles in common use: frosted and liquid glass, the iOS control look,
 // Material tonal surfaces, soft (neumorphic), clay, neon, outline and hard-shadow (neo-brutal) buttons.
@@ -442,7 +446,8 @@ function lookFields(s, set, o) {
     row('On text colour', h('input', {type: 'color', value: (rgba(s.textOn) || {hex: '#2b1400'}).hex, 'aria-label': 'Text colour when on', oninput: ev => set('textOn', ev.target.value)})),
     // a lit light shows its own colour and level in place of the two "on" colours above
     row('Light status', h('input', {type: 'checkbox', checked: s.lightState === true, 'aria-label': 'Show brightness and colour', onchange: ev => set('lightState', ev.target.checked ? true : (o.clear && o.base && o.base.lightState ? false : null), true)})),
-    row('Font', h('select', {'aria-label': 'Font', onchange: ev => set('font', ev.target.value || null, true)}, ...FONTS.map(f => h('option', {value: f[0], selected: (s.font || '') === f[0]}, f[1])))),
+    row('Font', h('select', {'aria-label': 'Font', onchange: ev => set('font', ev.target.value || null, true)}, ...fonts().map(f => h('option', {value: f[0], selected: fontValue(s.font) === f[0]}, f[1]))),
+      h('button', {type: 'button', title: 'Add font', 'aria-label': 'Add font', html: icon('upload'), onclick: () => pickFile('.ttf,.otf,.woff,.woff2', f => uploadAsset(f).then(p => set('font', p.slice('assets/'.length), true), e => toast('Upload failed: ' + e.message, true)))})),
     h('h2', null, 'Shape'),
     row('Shape', h('select', {'aria-label': 'Shape', onchange: ev => set('shape', ev.target.value || null, true)}, h('option', {value: '', selected: s.shape !== 'tab'}, 'Tile'), h('option', {value: 'tab', selected: s.shape === 'tab'}, 'Tab'))),
     row('Corner radius', num('radius', 0, 60, o.base && o.base.radius != null ? o.base.radius : 22)),
