@@ -62,11 +62,14 @@ void js_design(const char *text) { post((ev_t){.type = EV_DESIGN, .text = copy(t
 void js_load(const char *source) { post((ev_t){.type = EV_SCRIPT, .text = source ? copy(source) : NULL}); }
 
 /* ---------- things on the screen ---------- */
+extern const lv_image_dsc_t *wheel_image(void);   /* ui.c: the picture of the colour wheel, 220 across */
+#define WHEEL 220
 static lv_obj_t *obj_of(int n) { return n == 0 ? lv_screen_active() : n == -1 ? lv_layer_top() : n > 0 && n < MAX_OBJ ? objs[n] : NULL; }
 static void on_gone(lv_event_t *ev)
 {
     int n = (int)(intptr_t)lv_event_get_user_data(ev);
     if (n <= 0 || n >= MAX_OBJ) return;
+    if (objs[n] && lv_obj_check_type(objs[n], &lv_slider_class)) heap_caps_free(lv_obj_get_user_data(objs[n]));   /* a bar keeps its own colours */
     objs[n] = NULL;
     if (ctx && !JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
 }
@@ -81,7 +84,7 @@ static void on_touch(lv_event_t *ev)
     if (in) lv_indev_get_point(in, &p);
     lv_obj_get_coords(o, &a);
     post((ev_t){.type = EV_TOUCH, .n = n, .x = p.x - a.x1, .y = p.y - a.y1,
-        .value = lv_obj_check_type(o, &lv_slider_class) ? lv_slider_get_value(o) : 0,
+        .value = lv_obj_check_type(o, &lv_slider_class) ? lv_slider_get_value(o) : lv_obj_check_type(o, &lv_dropdown_class) ? (int)lv_dropdown_get_selected(o) : 0,
         .what = c == LV_EVENT_SHORT_CLICKED ? "tap" : c == LV_EVENT_PRESSED ? "press" : c == LV_EVENT_PRESSING ? "drag" : c == LV_EVENT_RELEASED ? "release" : "value"});
 }
 static const lv_font_t *font_px(int px)
@@ -101,6 +104,47 @@ static JSValue f_make(JSContext *c, JSValueConst self, int argc, JSValueConst *a
     if (p && kind && n < MAX_OBJ) {
         if (!strcmp(kind, "label")) o = lv_label_create(p);
         else if (!strcmp(kind, "slider")) o = lv_slider_create(p);
+        else if (!strcmp(kind, "wheel") && wheel_image()) {
+            /* the colour wheel: its picture, and a round mark that P.set places by hue and sat */
+            o = lv_image_create(p);
+            lv_image_set_src(o, wheel_image());
+            lv_obj_set_size(o, WHEEL, WHEEL);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *m = lv_obj_create(o);
+            lv_obj_remove_style_all(m);
+            lv_obj_set_size(m, 26, 26);
+            lv_obj_set_style_radius(m, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(m, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(m, 255, 0);
+            lv_obj_set_style_border_width(m, 2, 0);
+            lv_obj_set_style_border_color(m, lv_color_make(28, 30, 44), 0);
+            lv_obj_remove_flag(m, LV_OBJ_FLAG_CLICKABLE);
+        }
+        else if (!strcmp(kind, "drop")) {
+            /* a list that opens upward from its well */
+            o = lv_dropdown_create(p);
+            lv_dropdown_set_dir(o, LV_DIR_TOP);
+            lv_obj_set_size(o, WHEEL, 48);
+            lv_obj_set_style_radius(o, 24, 0);
+            lv_obj_set_style_bg_color(o, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(o, 30, 0);
+            lv_obj_set_style_border_width(o, 1, 0);
+            lv_obj_set_style_border_color(o, lv_color_white(), 0);
+            lv_obj_set_style_border_opa(o, 70, 0);
+            lv_obj_set_style_text_color(o, lv_color_white(), 0);
+            lv_obj_set_style_text_font(o, &lv_font_montserrat_20, 0);
+            lv_obj_set_style_pad_hor(o, 18, 0);
+            lv_obj_t *l = lv_dropdown_get_list(o);
+            lv_obj_set_style_bg_color(l, lv_color_make(40, 42, 58), 0);
+            lv_obj_set_style_text_color(l, lv_color_white(), 0);
+            lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+            lv_obj_set_style_radius(l, 24, 0);
+            lv_obj_set_style_border_color(l, lv_color_white(), 0);
+            lv_obj_set_style_border_opa(l, 70, 0);
+            lv_obj_set_style_max_height(l, 240, 0);
+            lv_obj_set_style_bg_color(l, lv_color_white(), LV_PART_SELECTED | LV_STATE_CHECKED);
+            lv_obj_set_style_bg_opa(l, 56, LV_PART_SELECTED | LV_STATE_CHECKED);
+        }
         else { o = lv_obj_create(p); lv_obj_remove_style_all(o); lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE); }
     }
     if (kind) JS_FreeCString(c, kind);
@@ -117,6 +161,7 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
     lv_obj_t *o = n > 0 ? obj_of(n) : NULL;
     JSPropertyEnum *keys; uint32_t count;
     if (!o || argc < 2 || JS_GetOwnPropertyNames(c, &keys, &count, argv[1], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return JS_UNDEFINED;
+    int hue = 0, sat = 0; bool placed = false;
     for (uint32_t i = 0; i < count; i++) {
         const char *k = JS_AtomToCString(c, keys[i].atom);
         JSValue v = JS_GetProperty(c, argv[1], keys[i].atom);
@@ -126,7 +171,9 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         if (!k) { JS_FreeValue(c, v); continue; }
         if (!strcmp(k, "x")) lv_obj_set_x(o, iv);
         else if (!strcmp(k, "y")) lv_obj_set_y(o, iv);
-        else if (!strcmp(k, "w")) lv_obj_set_width(o, iv < 0 ? LV_SIZE_CONTENT : iv);
+        else if (!strcmp(k, "w")) lv_obj_set_width(o, iv == -100 ? LV_PCT(100) : iv < 0 ? LV_SIZE_CONTENT : iv);
+        else if (!strcmp(k, "minW")) lv_obj_set_style_min_width(o, iv, 0);
+        else if (!strcmp(k, "maxW")) lv_obj_set_style_max_width(o, iv, 0);
         else if (!strcmp(k, "h")) lv_obj_set_height(o, iv < 0 ? LV_SIZE_CONTENT : iv);
         else if (!strcmp(k, "text")) { const char *s = JS_ToCString(c, v); if (s && lv_obj_check_type(o, &lv_label_class)) lv_label_set_text(o, s); if (s) JS_FreeCString(c, s); }
         else if (!strcmp(k, "font")) lv_obj_set_style_text_font(o, font_px(iv), 0);
@@ -153,11 +200,61 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
             if (s) { lv_obj_set_flex_flow(o, !strcmp(s, "row") ? LV_FLEX_FLOW_ROW : !strcmp(s, "wrap") ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
                 lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); JS_FreeCString(c, s); } }
         else if (!strcmp(k, "grow")) lv_obj_set_flex_grow(o, iv);
+        else if (!strcmp(k, "middle")) { if (bv) lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); }
+        else if (!strcmp(k, "bar") && lv_obj_check_type(o, &lv_slider_class)) {
+            /* a tall bar as in a tablet's popup: a white line marks the value and stops short of both ends */
+            lv_obj_set_style_radius(o, 24, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(o, 255, LV_PART_MAIN);
+            lv_obj_set_style_border_width(o, 1, LV_PART_MAIN);
+            lv_obj_set_style_border_color(o, lv_color_white(), LV_PART_MAIN);
+            lv_obj_set_style_border_opa(o, 70, LV_PART_MAIN);
+            lv_obj_set_style_pad_ver(o, 14, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(o, 0, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(o, lv_color_white(), LV_PART_KNOB);
+            lv_obj_set_style_bg_opa(o, 255, LV_PART_KNOB);
+            lv_obj_set_style_radius(o, 5, LV_PART_KNOB);
+            lv_obj_set_style_pad_ver(o, -41, LV_PART_KNOB);
+            lv_obj_set_style_pad_hor(o, -7, LV_PART_KNOB);
+            lv_obj_set_style_shadow_width(o, 0, LV_PART_KNOB);
+            lv_obj_set_style_outline_width(o, 2, LV_PART_KNOB);
+            lv_obj_set_style_outline_color(o, lv_color_make(28, 30, 44), LV_PART_KNOB);
+            lv_obj_set_style_outline_opa(o, 230, LV_PART_KNOB);
+        }
+        else if (!strcmp(k, "stops") && lv_obj_check_type(o, &lv_slider_class)) {
+            /* the colours of a bar from its head to its foot */
+            lv_grad_dsc_t *g = lv_obj_get_user_data(o);
+            if (!g) { g = heap_caps_calloc(1, sizeof *g, BIG); lv_obj_set_user_data(o, g); }
+            int64_t len = 0; JSValue lv = JS_GetPropertyStr(c, v, "length"); JS_ToInt64(c, &len, lv); JS_FreeValue(c, lv);
+            if (g && len >= 2 && len <= LV_GRADIENT_MAX_STOPS) {
+                g->dir = LV_GRAD_DIR_VER; g->stops_count = (uint8_t)len;
+                for (int j = 0; j < len; j++) { JSValue e = JS_GetPropertyUint32(c, v, j); int32_t cv = 0; JS_ToInt32(c, &cv, e); JS_FreeValue(c, e);
+                    g->stops[j] = (lv_grad_stop_t){.color = lv_color_hex((uint32_t)cv), .opa = 255, .frac = (uint8_t)(j * 255 / (len - 1))}; }
+                lv_obj_set_style_bg_grad(o, g, LV_PART_MAIN);
+            }
+        }
+        else if (!strcmp(k, "mark")) {
+            if (lv_obj_check_type(o, &lv_slider_class)) lv_obj_set_style_opa(o, bv ? 255 : 0, LV_PART_KNOB);
+            else if (lv_obj_check_type(o, &lv_image_class) && lv_obj_get_child(o, 0)) { if (bv) lv_obj_remove_flag(lv_obj_get_child(o, 0), LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lv_obj_get_child(o, 0), LV_OBJ_FLAG_HIDDEN); }
+        }
+        else if (!strcmp(k, "hue")) { hue = iv; placed = true; }
+        else if (!strcmp(k, "sat")) { sat = iv; placed = true; }
+        else if (!strcmp(k, "options") && lv_obj_check_type(o, &lv_dropdown_class)) { const char *s = JS_ToCString(c, v); if (s) { lv_dropdown_set_options(o, s); JS_FreeCString(c, s); } }
+        else if (!strcmp(k, "selected") && lv_obj_check_type(o, &lv_dropdown_class)) lv_dropdown_set_selected(o, iv);
+        else if (!strcmp(k, "title") && lv_obj_check_type(o, &lv_dropdown_class)) {
+            /* the well of a list shows the chosen line, or a fixed word when nothing is chosen */
+            const char *s = JS_IsNull(v) ? NULL : JS_ToCString(c, v);
+            static char words[8][24]; static int at;
+            if (s) { strlcpy(words[at], s, sizeof words[0]); lv_dropdown_set_text(o, words[at]); at = (at + 1) % 8; JS_FreeCString(c, s); } else lv_dropdown_set_text(o, NULL);
+        }
         else if (!strcmp(k, "min")) { if (lv_obj_check_type(o, &lv_slider_class)) lv_slider_set_range(o, iv, lv_slider_get_max_value(o)); }
         else if (!strcmp(k, "max")) { if (lv_obj_check_type(o, &lv_slider_class)) lv_slider_set_range(o, lv_slider_get_min_value(o), iv); }
         else if (!strcmp(k, "value")) { if (lv_obj_check_type(o, &lv_slider_class) && !lv_slider_is_dragged(o)) lv_slider_set_value(o, iv, LV_ANIM_OFF); }
         JS_FreeCString(c, k);
         JS_FreeValue(c, v);
+    }
+    if (placed && lv_obj_check_type(o, &lv_image_class) && lv_obj_get_child(o, 0)) {
+        float g = hue * 3.14159265f / 180, r = sat / 100.0f * (WHEEL / 2);
+        lv_obj_set_pos(lv_obj_get_child(o, 0), (int)(WHEEL / 2 + sinf(g) * r) - 13, (int)(WHEEL / 2 - cosf(g) * r) - 13);
     }
     JS_FreePropertyEnum(c, keys, count);
     return JS_UNDEFINED;

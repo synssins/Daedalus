@@ -5,7 +5,7 @@
  * The firmware gives one object, P: things on the screen (make, set, on, del, clear), Home Assistant's websocket
  * through the Workshop (send, onha), timers, and the panel's design (ondesign). See esp32/main/js.c. */
 'use strict';
-var S = {states: {}, design: null, tiles: [], pages: [], page: 0, id: 10, clock: ''};
+var S = {states: {}, asked: {}, subs: {}, clockId: 0, design: null, tiles: [], pages: [], page: 0, id: 10, clock: ''};
 var WHITE = 0xffffff, ON_TOP = 0xffde8c, ON_FOOT = 0xff8e42, ON_TEXT = 0x2b1400;
 
 // ---------- Home Assistant ----------
@@ -20,18 +20,22 @@ function wanted() {
   }); });
   return Object.keys(seen);
 }
+/** Home Assistant numbers every request; the answers to these carry the states. */
+function watch(list) { var id = S.id++; S.subs[id] = 1; P.send(JSON.stringify({id: id, type: 'subscribe_entities', entity_ids: list})); }
 function subscribe() {
   var list = wanted();
-  if (list.length) P.send(JSON.stringify({id: 1, type: 'subscribe_entities', entity_ids: list}));
+  S.subs = {}; S.asked = {};
+  if (list.length) watch(list);
   // the time and the date are Home Assistant's, in its time zone and language; it sends a new line each minute
-  P.send(JSON.stringify({id: 2, type: 'render_template', template: "{{ now().strftime('%-I:%M') }}|{{ now().strftime('%A, %B %-d') }}"}));
+  S.clockId = S.id++;
+  P.send(JSON.stringify({id: S.clockId, type: 'render_template', template: "{{ now().strftime('%-I:%M') }}|{{ now().strftime('%A, %B %-d') }}"}));
 }
 P.onha = function (text) {
   var m = JSON.parse(text), ev = m.event, k;
   if (m.type === 'auth_ok') return S.design && subscribe();
   if (m.type !== 'event' || !ev) return;
-  if (m.id === 2) { S.clock = ev.result || ''; return S.tiles.forEach(function (t) { if (t.t.type === 'clock') show(t); }); }
-  if (m.id !== 1) return;
+  if (m.id === S.clockId) { S.clock = ev.result || ''; return S.tiles.forEach(function (t) { if (t.t.type === 'clock') show(t); }); }
+  if (!S.subs[m.id]) return;
   var touched = {};
   for (k in ev.a || {}) { S.states[k] = {state: ev.a[k].s, attributes: ev.a[k].a || {}}; touched[k] = 1; }
   for (k in ev.c || {}) {
@@ -43,7 +47,15 @@ P.onha = function (text) {
   }
   (ev.r || []).forEach(function (x) { if (S.states[x]) { S.states[x].state = 'unavailable'; touched[x] = 1; } });
   S.tiles.forEach(function (t) { if (touched[t.t.entity]) show(t); });
+  members();
+  if (pop && pop.redraw) pop.redraw();
 };
+/** A group of lights names its members. They are asked for too, so the group's popup can show each one. */
+function members() {
+  var more = [], k;
+  for (k in S.states) (S.states[k].attributes.entity_id || []).forEach(function (m) { if (typeof m === 'string' && !S.states[m] && !S.asked[m]) { S.asked[m] = 1; more.push(m); } });
+  if (more.length) watch(more);
+}
 
 // ---------- what a tile shows ----------
 var ACTIVE = ['on', 'open', 'opening', 'playing', 'unlocked', 'home', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only', 'cleaning', 'mowing', 'active', 'triggered',
@@ -71,15 +83,415 @@ function show(x) {
   if (x.play) P.set(x.play, {text: s && s.state === 'playing' ? '' : ''});
 }
 
-// ---------- a touch ----------
+// ---------- the popup: one box over the panel, closed by its cross, a touch beside it, or 30 quiet seconds ----------
+var pop = null, signOf = {}, DARK = 0x1c1e2c, SYM = {power: '', close: '', left: '', ok: '', del: ''};
+function popClose() { if (!pop) return; P.cancel(pop.timer); P.del(pop.back); pop = null; signOf = {}; }
+function popTouch() { if (!pop) return; P.cancel(pop.timer); pop.timer = P.timer(popClose, 30000, false); }
+/** A button with words on it; lit(true) gives it the look of something that is on. */
+function mb(parent, text, fn, small) {
+  var b = P.make('box', parent), l = P.make('label', b);
+  P.set(b, {w: -1, h: -1, radius: 14, bg: WHITE, bgOpa: 36, pressOpa: 90, pad: small ? 10 : 14});
+  P.set(l, {text: text, font: small ? 16 : 24, center: true});
+  if (fn) P.on(b, function (what) { if (what === 'tap') { popTouch(); fn(); } });
+  return b;
+}
+var lit = function (b, on) { P.set(b, on ? {bg: 0xffbe64, bgOpa: 235, color: ON_TEXT} : {bg: WHITE, bgOpa: 36, color: WHITE}); };
+/** A round button with a sign on it, at the head of the popup. Buttons added later go left of the cross, in the order they are made. */
+function rb(sign, fn, parent) {
+  var b = P.make('box', parent || pop.tools), l = P.make('label', b);
+  P.set(b, {w: 56, h: 56, radius: -1, bg: WHITE, bgOpa: 36, pressOpa: 90});
+  P.set(l, {text: sign, font: 24, center: true});
+  signOf[b] = l;
+  P.on(b, function (what) { if (what === 'tap') { popTouch(); fn(); } });
+  return b;
+}
+/** Opens the box with a name at its head. flow is how what goes in it is laid out: 'row' or 'col'. */
+function popOpen(title, flow) {
+  popClose();
+  var back = P.make('box', -1), box = P.make('box', back), head = P.make('box', box), names = P.make('box', head), name = P.make('label', names), sub = P.make('label', names);
+  P.set(back, {x: 0, y: 0, w: P.w, h: P.h, bg: 0, bgOpa: 110, touch: true});
+  P.on(back, function (what) { if (what === 'tap') popClose(); });
+  P.set(box, {w: -1, h: -1, minW: 360, maxW: P.w - 32, center: true, bg: DARK, bgOpa: 250, radius: 24, pad: 26, gap: 20, flow: 'col', color: WHITE, font: 24, touch: true});
+  P.on(box, function () { popTouch(); });   // a touch inside is not a touch beside, and it keeps the box open
+  P.set(head, {w: -100, h: -1, flow: 'row', gap: 12});
+  P.set(names, {w: -1, h: -1, flow: 'col', grow: 1});
+  P.set(name, {text: title});
+  P.set(sub, {text: '', font: 16, textOpa: 190});
+  var tools = P.make('box', head);   // what a popup adds at its head sits here, so the cross stays last, in the corner
+  P.set(tools, {w: -1, h: -1, flow: 'row', gap: 12});
+  pop = {back: back, box: box, head: head, tools: tools, sub: sub, timer: P.timer(popClose, 30000, false), redraw: null};
+  rb(SYM.close, popClose, head);
+  var body = P.make('box', box);
+  P.set(body, {w: -1, h: -1, flow: flow || 'row', gap: 24, middle: true});
+  pop.body = body;
+  return body;
+}
+
+// ---------- a question, and a code: their own box, over everything, as on a tablet ----------
+var modal = 0;
+function modalClose() { if (modal) P.del(modal); modal = 0; }
+function modalOpen() {
+  modalClose();
+  modal = P.make('box', -1);
+  var box = P.make('box', modal);
+  P.set(modal, {x: 0, y: 0, w: P.w, h: P.h, bg: 0, bgOpa: 140, touch: true});
+  P.on(modal, function (what) { if (what === 'tap') modalClose(); });
+  P.set(box, {w: Math.min(460, P.w - 32), h: -1, center: true, bg: DARK, bgOpa: 250, radius: 24, pad: 28, gap: 22, flow: 'col', color: WHITE, font: 24, touch: true});
+  return box;
+}
+/** The two buttons at the foot of a question, at its right: no, then yes. */
+function answers(box, no, yes, run) {
+  var row = P.make('box', box), gap = P.make('box', row);
+  P.set(row, {w: -100, h: -1, flow: 'row', gap: 12});
+  P.set(gap, {w: 1, h: 1, grow: 1});
+  P.on(mb(row, no), function (what) { if (what === 'tap') modalClose(); });
+  var y = mb(row, yes);
+  lit(y, true);
+  P.on(y, function (what) { if (what === 'tap') run(); });
+}
+function confirmBox(text, yes, no) {
+  var box = modalOpen(), q = P.make('label', box);
+  P.set(q, {text: text, w: Math.min(460, P.w - 32) - 56, h: -1, dots: false});
+  answers(box, no || 'Cancel', 'Yes', function () { modalClose(); yes(); });
+}
+/** Asks for the code of a lock or an alarm. Home Assistant checks it: a wrong one comes back as its own message. */
+function pinBox(name, ok) {
+  var box = modalOpen(), inner = Math.min(460, P.w - 32) - 56, pin = '';
+  var q = P.make('label', box), sub = P.make('label', box), line = P.make('box', box), dots = P.make('label', line), keys = P.make('box', box), kw = Math.floor((inner - 20) / 3);
+  P.set(q, {text: 'Enter PIN'});
+  P.set(sub, {text: name, font: 20, textOpa: 190});
+  P.set(line, {w: -100, h: 40});
+  P.set(dots, {text: '', font: 32, center: true});
+  P.set(keys, {w: inner, h: -1, flow: 'wrap', gap: 10});
+  ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', SYM.del].forEach(function (k) {
+    var b = P.make('box', keys);
+    P.set(b, {w: kw, h: 58, radius: 14});
+    if (k === '') return;
+    var l = P.make('label', b);
+    P.set(b, {bg: WHITE, bgOpa: 36, pressOpa: 90});
+    P.set(l, {text: k, font: 24, center: true});
+    P.on(b, function (what) {
+      if (what !== 'tap') return;
+      pin = k === SYM.del ? pin.slice(0, -1) : (pin + k).slice(0, 12);
+      P.set(dots, {text: pin.replace(/./g, '\u2022'), center: true});
+    });
+  });
+  answers(box, 'Cancel', 'OK', function () { if (!pin) return; modalClose(); ok(pin); });
+}
+/** Locks, doors and alarms ask before they act: for the code where Home Assistant wants one, else yes or no (when
+ *  there is a question to ask). A panel can switch the asking off (design.guard === false). */
+function guard(name, question, needsCode, run) {
+  if (S.design.guard === false) return run();
+  if (needsCode) return pinBox(name, run);
+  if (question) return confirmBox(question, run, 'No');
+  run();
+}
+var withCode = function (code) { return code ? {code: code} : {}; };
+var stateLabel = function (e) { var x = S.states[e]; return x ? words(x.state) : ''; };
+
+// ---------- an alarm panel: one button for each mode it offers. Disarming asks first; arming asks only for a
+// code, and only where Home Assistant wants one to arm. ----------
+var ARM = [[2, 'arm_away', 'Arm away', 'armed_away'], [1, 'arm_home', 'Arm home', 'armed_home'], [4, 'arm_night', 'Arm night', 'armed_night'],
+  [32, 'arm_vacation', 'Arm vacation', 'armed_vacation'], [16, 'arm_custom_bypass', 'Custom bypass', 'armed_custom_bypass'], [0, 'disarm', 'Disarm', 'disarmed']];
+/** A column of buttons, each as wide as the column. */
+function column(parent, width) { var c = P.make('box', parent); P.set(c, {w: width, h: -1, flow: 'col', gap: 10}); return c; }
+function wide(col, text, fn) { var b = mb(col, text, fn); P.set(b, {w: -100}); return b; }
+function alarmPop(e, name) {
+  var body = popOpen(name, 'row'), modes = ARM.filter(function (m) { return !m[0] || ((S.states[e].attributes.supported_features || 0) & m[0]); }), col = column(body, 280);
+  var btns = modes.map(function (m) { return wide(col, m[2], function () {
+    var a = S.states[e].attributes, dis = m[1] === 'disarm';
+    guard(name, dis ? 'This will disarm ' + name + '. Are you sure?' : null, !!a.code_format && (dis || a.code_arm_required !== false),
+      function (code) { call('alarm_control_panel', 'alarm_' + m[1], e, withCode(code)); });
+  }); });
+  pop.redraw = function () { var x = S.states[e]; if (!x) return; modes.forEach(function (m, k) { lit(btns[k], x.state === m[3]); }); P.set(pop.sub, {text: stateLabel(e)}); };
+  pop.redraw();
+}
+
+// ---------- other things with settings: the same popup, the same controls ----------
+var LVL = [0xe9edf7, 0x2b2a33], TMP = [0xff8a66, 0xfff3c4, 0x8ec5ff];
+var attr = function (e, k) { return S.states[e] ? S.states[e].attributes[k] : null; };
+var cap = function (x) { return words(String(x)); };
+/** A tall bar for one number from lo to hi. get() reads it from the house; set(v) sends it when the finger lets go
+ *  (a thermostat or a blind is not sent every value on the way). Returns a function that redraws it and gives its value. */
+function slider(parent, stops, lo, hi, step, get, set) {
+  var n = P.make('slider', parent), k = step < 1 ? Math.round(1 / step) : 1, v = null, hold = 0;   // the bar counts in whole steps
+  P.set(n, {w: 92, h: P.h < 520 ? 220 : 280, min: Math.round(lo * k), max: Math.round(hi * k), bar: true, stops: stops});
+  P.on(n, function (what, x, y, val) {
+    if (what !== 'value' && what !== 'release') return;
+    v = Math.round(val / k / step) * step; v = +v.toFixed(2); hold = P.now() + 5000; popTouch();   // slow things take a few seconds to say they have arrived
+    if (pop && pop.redraw) pop.redraw();
+    if (what === 'release') set(v);
+  });
+  return function () {
+    if (P.now() > hold) { var g = get(); v = g == null || isNaN(g) ? null : clamp(+g, lo, hi); P.set(n, {value: v == null ? Math.round(lo * k) : Math.round(v * k), mark: v != null}); }
+    return v;
+  };
+}
+/** A list in a well; label() is what the well says. */
+function dropdown(parent, options, pick) {
+  var n = P.make('drop', parent), list = options();
+  P.set(n, {options: list.map(cap).join('\n')});
+  P.on(n, function (what, x, y, val) { if (what === 'value') { popTouch(); pick(options()[val]); } });
+  return {say: function (text) { P.set(n, {title: String(text).slice(0, 22)}); }};
+}
+function sideBox(body) { var c = P.make('box', body); P.set(c, {w: 220, h: -1, flow: 'col', gap: 14}); return c; }
+function finish(redraw) { pop.redraw = function () { var line = redraw(); P.set(pop.sub, {text: line || ''}); }; pop.redraw(); }
+
+/** A thermostat: the temperature it aims for (two bars where it keeps a room between two), and its modes. */
+function climatePop(e, name) {
+  var svc = function (x, data) { call('climate', x, e, data); }, body = popOpen(name, 'row');
+  var a = S.states[e].attributes, lo = a.min_temp == null ? 7 : a.min_temp, hi = a.max_temp == null ? 35 : a.max_temp, step = a.target_temp_step || 1;
+  var both = a.temperature == null && a.target_temp_low != null;
+  var bars = both
+    ? [slider(body, TMP, lo, hi, step, function () { return attr(e, 'target_temp_low'); }, function (v) { svc('set_temperature', {target_temp_low: v, target_temp_high: attr(e, 'target_temp_high')}); }),
+      slider(body, TMP, lo, hi, step, function () { return attr(e, 'target_temp_high'); }, function (v) { svc('set_temperature', {target_temp_low: attr(e, 'target_temp_low'), target_temp_high: v}); })]
+    : [slider(body, TMP, lo, hi, step, function () { return attr(e, 'temperature'); }, function (v) { svc('set_temperature', {temperature: v}); })];
+  var lists = [], side = 0;
+  var list = function (label, key, now, service, field) {
+    if (!(a[key] || []).length) return;
+    side = side || sideBox(body);
+    lists.push([label, now, dropdown(side, function () { return attr(e, key) || []; }, function (x) { var d = {}; d[field] = x; svc(service, d); })]);
+  };
+  list('Mode', 'hvac_modes', function () { return S.states[e] && S.states[e].state; }, 'set_hvac_mode', 'hvac_mode');
+  list('Fan', 'fan_modes', function () { return attr(e, 'fan_mode'); }, 'set_fan_mode', 'fan_mode');
+  list('Preset', 'preset_modes', function () { return attr(e, 'preset_mode'); }, 'set_preset_mode', 'preset_mode');
+  finish(function () {
+    var x = S.states[e]; if (!x) return 'Not found';
+    var set = bars.map(function (b) { return b(); }).filter(function (v) { return v != null; }).map(function (v) { return v + '\u00b0'; }).join(' \u2013 '), is = x.attributes.current_temperature;
+    lists.forEach(function (l) { l[2].say(l[1]() ? l[0] + ': ' + cap(l[1]()) : l[0]); });
+    return [cap(x.state), is != null ? 'Now ' + is + '\u00b0' : '', set ? 'Set ' + set : ''].filter(Boolean).join(' \u00b7 ');
+  });
+}
+/** A blind, shade or awning: how far open (and how far tilted) where it can be set, and open, stop, close. */
+function coverPop(e, name, dom) {
+  dom = dom || 'cover';
+  var svc = function (x, data) { call(dom, x, e, data); }, body = popOpen(name, 'row'), f = S.states[e].attributes.supported_features || 0, bars = [];
+  if (f & 4) bars.push(slider(body, LVL, 0, 100, 1, function () { return attr(e, 'current_position'); }, function (v) { svc('set_' + dom + '_position', {position: v}); }));
+  if (f & 128) bars.push(slider(body, LVL, 0, 100, 1, function () { return attr(e, 'current_tilt_position'); }, function (v) { svc('set_cover_tilt_position', {tilt_position: v}); }));
+  var col = column(body, 170);
+  [[1, 'open_' + dom, 'Open'], [8, 'stop_' + dom, 'Stop'], [2, 'close_' + dom, 'Close']].forEach(function (b) { if (f & b[0]) wide(col, b[2], function () { svc(b[1]); }); });
+  finish(function () { if (!S.states[e]) return 'Not found'; var v = bars.map(function (b) { return b(); }); return [stateLabel(e), v[0] != null ? v[0] + '%' : ''].filter(Boolean).join(' \u00b7 '); });
+}
+/** A fan: its speed, and what else it has of presets, turning from side to side and direction. */
+function fanPop(e, name) {
+  var svc = function (x, data) { call('fan', x, e, data); }, body = popOpen(name, 'row'), a = S.states[e].attributes, f = a.supported_features || 0;
+  var power = rb(SYM.power, function () { svc('toggle'); });
+  var speed = f & 1 ? slider(body, LVL, 0, 100, a.percentage_step || 1, function () { return S.states[e] && S.states[e].state === 'on' ? attr(e, 'percentage') : 0; },
+    function (v) { if (v > 0) svc('set_percentage', {percentage: v}); else svc('turn_off'); }) : null;
+  var side = f & 14 ? sideBox(body) : 0;
+  var preset = f & 8 && (a.preset_modes || []).length ? dropdown(side, function () { return attr(e, 'preset_modes') || []; }, function (x) { svc('set_preset_mode', {preset_mode: x}); }) : null;
+  var osc = f & 2 ? wide(side, 'Oscillate', function () { svc('oscillate', {oscillating: !attr(e, 'oscillating')}); }) : 0, dirLabel = 0;
+  if (f & 4) { var dir = P.make('box', side); dirLabel = P.make('label', dir);
+    P.set(dir, {w: -100, h: -1, radius: 14, bg: WHITE, bgOpa: 36, pressOpa: 90, pad: 14}); P.set(dirLabel, {text: '', center: true});
+    P.on(dir, function (what) { if (what === 'tap') { popTouch(); svc('set_direction', {direction: attr(e, 'direction') === 'reverse' ? 'forward' : 'reverse'}); } }); }
+  finish(function () {
+    var x = S.states[e]; if (!x) return 'Not found';
+    var v = speed ? speed() : null, on = x.state === 'on';
+    lit(power, on);
+    if (preset) preset.say(x.attributes.preset_mode ? cap(x.attributes.preset_mode) : 'Preset');
+    if (osc) lit(osc, !!x.attributes.oscillating);
+    if (dirLabel) P.set(dirLabel, {text: x.attributes.direction === 'reverse' ? 'Reverse' : 'Forward', center: true});
+    return on && v != null ? Math.round(v) + '%' : stateLabel(e);
+  });
+}
+/** A player: what it plays, its volume, back, play or pause, on, mute, and where it plays from. Only what it has. */
+function mediaPop(e, name) {
+  var svc = function (x, data) { call('media_player', x, e, data); }, body = popOpen(name, 'row'), a = S.states[e].attributes, f = a.supported_features || 0;
+  var power = f & 384 ? rb(SYM.power, function () { svc('toggle'); }) : 0;
+  var vol = f & 4 ? slider(body, LVL, 0, 100, 1, function () { var v = attr(e, 'volume_level'); return v == null ? null : Math.round(v * 100); }, function (v) { svc('volume_set', {volume_level: v / 100}); }) : null;
+  var side = sideBox(body), row = P.make('box', side), play = 0, mute = 0;
+  P.set(row, {w: -100, h: -1, flow: 'row', gap: 12, middle: true});
+  if (f & 16) rb('\uF048', function () { svc('media_previous_track'); }, row);
+  if (f & 16385) play = rb('\uF04B', function () { svc('media_play_pause'); }, row);
+  if (f & 32) rb('\uF051', function () { svc('media_next_track'); }, row);
+  if (f & 8) mute = rb('\uF026', function () { svc('volume_mute', {is_volume_muted: !attr(e, 'is_volume_muted')}); }, row);
+  var src = f & 2048 && (a.source_list || []).length ? dropdown(side, function () { return attr(e, 'source_list') || []; }, function (x) { svc('select_source', {source: x}); }) : null;
+  var mode = f & 65536 && (a.sound_mode_list || []).length ? dropdown(side, function () { return attr(e, 'sound_mode_list') || []; }, function (x) { svc('select_sound_mode', {sound_mode: x}); }) : null;
+  var playSign = play ? signOf[play] : 0;
+  finish(function () {
+    var x = S.states[e]; if (!x) return 'Not found';
+    var t = x.attributes;
+    if (vol) vol();
+    if (power) lit(power, x.state !== 'off' && x.state !== 'standby');
+    if (playSign) P.set(playSign, {text: x.state === 'playing' ? '\uF04C' : '\uF04B', center: true});
+    if (mute) lit(mute, !!t.is_volume_muted);
+    if (src) src.say(t.source || 'Source');
+    if (mode) mode.say(t.sound_mode || 'Sound mode');
+    return [t.media_title, t.media_artist].filter(Boolean).join(' \u00b7 ') || cap(x.state);
+  });
+}
+/** A number that can be set: one bar over its range. */
+function numberPop(e, name, dom) {
+  var body = popOpen(name, 'row'), a = S.states[e].attributes, lo = a.min == null ? 0 : a.min, hi = a.max == null ? 100 : a.max;
+  var bar = slider(body, LVL, lo, hi, a.step || 1, function () { return S.states[e] ? parseFloat(S.states[e].state) : null; }, function (v) { call(dom, 'set_value', e, {value: v}); });
+  finish(function () { if (!S.states[e]) return 'Not found'; var v = bar(), u = S.states[e].attributes.unit_of_measurement; return v == null ? stateLabel(e) : v + (u ? (u.length > 2 ? ' ' : '') + u : ''); });
+}
+/** Something whose controls are a few plain actions: a robot vacuum, a mower, a timer, a counter. more(body) may add to it. */
+function listPop(e, name, dom, acts, more) {
+  var body = popOpen(name, 'row'), col = column(body, 280);
+  acts.forEach(function (a) { wide(col, a[1], function () { call(dom, a[0], e); }); });
+  var extra = more ? more(body) : null;
+  finish(function () { if (!S.states[e]) return 'Not found'; if (extra) extra(); return stateLabel(e); });
+}
+/** One level and a list of modes, with or without a power button: a humidifier, a water heater. */
+function levelPop(e, name, dom, key, loKey, hiKey, lo0, hi0, setSvc, unit, listKey, modeKey, modeSvc, modeField, withPower) {
+  var svc = function (x, data) { call(dom, x, e, data); }, body = popOpen(name, 'row'), a = S.states[e].attributes;
+  var btn = withPower ? rb(SYM.power, function () { svc('toggle'); }) : 0;
+  var bar = slider(body, key === 'temperature' ? TMP : LVL, a[loKey] == null ? lo0 : a[loKey], a[hiKey] == null ? hi0 : a[hiKey], a.target_temp_step || 1, function () { return attr(e, key); },
+    function (v) { var d = {}; d[key] = v; svc(setSvc, d); });
+  var modes = (a[listKey] || []).length ? dropdown(sideBox(body), function () { return attr(e, listKey) || []; }, function (x) { var d = {}; d[modeField] = x; svc(modeSvc, d); }) : null;
+  finish(function () {
+    var x = S.states[e]; if (!x) return 'Not found'; var v = bar();
+    if (btn) lit(btn, x.state === 'on');
+    if (modes) modes.say(x.attributes[modeKey] ? cap(x.attributes[modeKey]) : 'Mode');
+    return [cap(x.state), v != null ? v + unit : ''].filter(Boolean).join(' \u00b7 ');
+  });
+}
+/** A choice: its options, the one in use lit. */
+function choicePop(e, name, dom) {
+  var body = popOpen(name, 'row'), col = column(body, 280), opts = S.states[e].attributes.options || [];
+  var btns = opts.map(function (o) { return wide(col, o, function () { call(dom, 'select_option', e, {option: o}); }); });
+  finish(function () { var x = S.states[e]; if (!x) return 'Not found'; opts.forEach(function (o, k) { lit(btns[k], x.state === o); }); return ''; });
+}
+
+// ---------- a light, as on a tablet. Left to right: level, warm to cool white, the colour wheel with the light's
+// effects under it; the lights of a group under those. Only what the light has. A value follows the finger and is
+// sent on the way, and setting one switches an off light on at that value. ----------
+var COLOUR = ['hs', 'xy', 'rgb', 'rgbw', 'rgbww'], NONE = /^(off|none)$/i;
+function lightCan(e) {
+  var a = (S.states[e] || {attributes: {}}).attributes, m = a.supported_color_modes || [];
+  return {dim: m.some(function (x) { return x !== 'onoff'; }), ct: m.indexOf('color_temp') >= 0 || m.indexOf('rgbww') >= 0,
+    colour: m.some(function (x) { return COLOUR.indexOf(x) >= 0; }), fx: (a.effect_list || []).length > 0};
+}
+var clamp = function (v, lo, hi) { return Math.max(lo, Math.min(hi, v)); };
+function lightPop(e, name, up) {
+  var can = lightCan(e), a0 = S.states[e].attributes, lo = a0.min_color_temp_kelvin || 2000, hi = a0.max_color_temp_kelvin || 6500;
+  var v = {on: false, bri: 0, k: lo, h: 0, s: 0, white: true}, hold = 0, last = 0, later = -1;   // what the controls show
+  var body = popOpen(name, 'row'), barH = P.h < 520 ? 220 : 280;
+  // Each step fades into the next, so a drag reads as one smooth change. A step is sent at most every 300 ms on
+  // the way, and always when the finger lets go.
+  var send = function (data, now) {
+    var go = function () { last = P.now(); data.transition = 0.3; call('light', 'turn_on', e, data); };
+    hold = P.now() + 2000; popTouch(); P.cancel(later); later = -1;
+    if (now || P.now() - last > 300) go(); else later = P.timer(go, 300, false);
+  };
+  // a new white or colour would not show under a running effect: the light's own "no effect" goes with it
+  var tune = function (data, now) {
+    var a = S.states[e].attributes, none = (a.effect_list || []).filter(function (x) { return NONE.test(x); })[0];
+    if (a.effect && none && !NONE.test(a.effect)) data.effect = none;
+    send(data, now);
+  };
+  if (up) rb(SYM.left, up);   // opened from a group's popup: a way back to the group, left of power
+  var power = rb(SYM.power, function () { call('light', 'toggle', e); });
+  var bri = P.make('slider', body), ct = can.ct ? P.make('slider', body) : 0;
+  P.set(bri, {w: 92, h: barH, min: 0, max: 100, bar: true, stops: [0xfff3c4, 0x2b2a33]});
+  if (ct) P.set(ct, {w: 92, h: barH, min: lo, max: hi, bar: true, stops: [0xbcd8ff, 0xffffff, 0xffb060]});
+  var side = can.colour || can.fx ? P.make('box', body) : 0, wheel = 0, fx = 0;
+  if (side) P.set(side, {w: 220, h: -1, flow: 'col', gap: 14});
+  if (can.colour) wheel = P.make('wheel', side);
+  if (can.fx) { fx = P.make('drop', side); P.set(fx, {options: (a0.effect_list || []).join('\n')}); }
+  var place = function () {
+    P.set(bri, {value: v.on ? v.bri : 0});
+    // the mark sits on whichever of the two the light is using: the white bar or the colour wheel
+    if (ct) P.set(ct, {value: v.k, mark: v.white});
+    if (wheel) P.set(wheel, {hue: v.h, sat: v.s, mark: !(v.white && ct)});
+  };
+  P.on(bri, function (what, x, y, val) { if (what !== 'value' && what !== 'release') return; v.bri = Math.max(1, val); v.on = true; send({brightness_pct: v.bri}, what === 'release'); });
+  if (ct) P.on(ct, function (what, x, y, val) { if (what !== 'value' && what !== 'release') return; v.k = Math.round(val / 50) * 50; v.white = v.on = true; if (wheel) P.set(wheel, {mark: false}); P.set(ct, {mark: true}); tune({color_temp_kelvin: v.k}, what === 'release'); });
+  if (wheel) P.on(wheel, function (what, x, y) {
+    if (what !== 'press' && what !== 'drag' && what !== 'release') return;
+    var px = x / 220, py = y / 220;
+    v.h = Math.round((Math.atan2(px - 0.5, 0.5 - py) * 180 / Math.PI + 360) % 360);
+    v.s = Math.round(Math.min(1, Math.sqrt((px - 0.5) * (px - 0.5) + (py - 0.5) * (py - 0.5)) * 2) * 100);
+    v.white = false; v.on = true; place();
+    tune({hs_color: [v.h, v.s]}, what === 'release');
+  });
+  if (fx) P.on(fx, function (what, x, y, val) { if (what === 'value') { popTouch(); call('light', 'turn_on', e, {effect: (S.states[e].attributes.effect_list || [])[val]}); } });
+  // A group Home Assistant knows the members of: each one under the controls, to open by itself.
+  var mem = (Array.isArray(a0.entity_id) ? a0.entity_id : []).filter(function (m) { return S.states[m]; }), chips = [];
+  if (mem.length) {
+    var row = P.make('box', pop.box);
+    P.set(row, {w: -100, h: -1, flow: 'wrap', gap: 10});
+    mem.forEach(function (m) {
+      var full = S.states[m].attributes.friendly_name || m, short = full.indexOf(name) === 0 && full.length > name.length ? full.slice(name.length).replace(/^ /, '') : full;
+      chips.push(mb(row, short, function () {
+        var ms = S.states[m];
+        if (!ms || ms.state === 'unavailable') return;
+        // one of the group's lights by itself, with a way back here; a light that only switches, switches
+        if (domain(m) === 'light' && lightCan(m).dim) lightPop(m, full, function () { lightPop(e, name, up); }); else call('homeassistant', 'toggle', m);
+      }, true));
+    });
+  }
+  pop.redraw = function () {
+    var s = S.states[e]; if (!s) return;
+    var a = s.attributes, on = s.state === 'on', white = a.color_mode === 'color_temp' || !can.colour, more = '';
+    if (P.now() > hold) {
+      v.on = on; v.bri = a.brightness ? Math.round(a.brightness / 2.55) : 0; v.white = white;
+      if (a.color_temp_kelvin) v.k = clamp(a.color_temp_kelvin, lo, hi);
+      if (a.hs_color) { v.h = Math.round(a.hs_color[0]); v.s = Math.round(a.hs_color[1]); }
+      place();
+    }
+    lit(power, on);
+    if (fx) { var at = (a.effect_list || []).indexOf(a.effect); if (on && a.effect && !NONE.test(a.effect) && at >= 0) P.set(fx, {title: null, selected: at}); else P.set(fx, {title: 'Effect'}); }
+    chips.forEach(function (c, k) { var ms = S.states[mem[k]]; lit(c, !!ms && ACTIVE.indexOf(ms.state) >= 0); P.set(c, {opa: !ms || ms.state === 'unavailable' ? 128 : 255}); });
+    // beside the level: the white a tunable light is at, or its colour as a hex code
+    if (on && white && a.color_temp_kelvin) more = a.color_temp_kelvin + 'K';
+    else if (on && can.colour && a.rgb_color) more = '#' + a.rgb_color.map(function (n) { return ('0' + n.toString(16)).slice(-2); }).join('').toUpperCase();
+    P.set(pop.sub, {text: [on ? (a.brightness ? Math.round(a.brightness / 2.55) + '%' : 'On') : words(s.state), more].filter(Boolean).join('  ')});
+  };
+  pop.redraw();
+}
+
+// ---------- what a touch does, by what the thing is ----------
+var DOORS = ['garage', 'door', 'gate'];
+function act(e, name) {
+  var dom = domain(e), s = S.states[e];
+  if (!s || s.state === 'unavailable') return;
+  var a = s.attributes, nm = name || a.friendly_name || e, f = a.supported_features || 0;
+  var has = function (list) { return list.filter(function (x) { return f & x[0]; }).map(function (x) { return x.slice(1); }); };
+  if (dom === 'light') return lightCan(e).dim ? lightPop(e, nm) : call('light', 'toggle', e);   // nothing to set on an on/off light: it switches
+  if (dom === 'lock') {
+    var unlock = s.state === 'locked';   // locking a door that has no code needs no question
+    return guard(nm, unlock ? 'This will unlock ' + nm + '. Are you sure?' : null, !!a.code_format, function (code) { call('lock', unlock ? 'unlock' : 'lock', e, withCode(code)); });
+  }
+  if (dom === 'cover' && DOORS.indexOf(a.device_class) >= 0) {
+    var open = s.state !== 'open' && s.state !== 'opening';
+    return guard(nm, 'This will ' + (open ? 'open' : 'close') + ' ' + nm + '. Are you sure?', false, function () { call('cover', open ? 'open_cover' : 'close_cover', e); });
+  }
+  if (dom === 'alarm_control_panel') return alarmPop(e, nm);
+  if (dom === 'climate') return climatePop(e, nm);
+  if (dom === 'media_player') return mediaPop(e, nm);
+  // a blind or a fan with something to set opens its controls; one that only opens and closes, or switches, does that
+  if (dom === 'cover') return f & 140 ? coverPop(e, nm) : call('cover', s.state === 'open' || s.state === 'opening' ? 'close_cover' : 'open_cover', e);
+  if (dom === 'fan' && f & 15) return fanPop(e, nm);
+  if (dom === 'valve') return f & 12 ? coverPop(e, nm, 'valve') : call('valve', s.state === 'open' || s.state === 'opening' ? 'close_valve' : 'open_valve', e);
+  if (dom === 'number' || dom === 'input_number') return numberPop(e, nm, dom);
+  if (dom === 'select' || dom === 'input_select') return choicePop(e, nm, dom);
+  if (dom === 'counter') return listPop(e, nm, dom, [['increment', 'Increment'], ['decrement', 'Decrement'], ['reset', 'Reset']]);
+  if (dom === 'timer') return listPop(e, nm, dom, [['start', 'Start'], ['pause', 'Pause'], ['cancel', 'Cancel'], ['finish', 'Finish']]);
+  if (dom === 'lawn_mower') return listPop(e, nm, dom, has([[1, 'start_mowing', 'Start'], [2, 'pause', 'Pause'], [4, 'dock', 'Dock']]));
+  if (dom === 'vacuum') return listPop(e, nm, dom, has([[8192, 'start', 'Start'], [4, 'pause', 'Pause'], [8, 'stop', 'Stop'], [16, 'return_to_base', 'Dock'], [512, 'locate', 'Locate']]),
+    f & 32 && (a.fan_speed_list || []).length ? function (body) {
+      var d = dropdown(sideBox(body), function () { return attr(e, 'fan_speed_list') || []; }, function (x) { call('vacuum', 'set_fan_speed', e, {fan_speed: x}); });
+      return function () { d.say(attr(e, 'fan_speed') ? cap(attr(e, 'fan_speed')) : 'Fan speed'); };
+    } : null);
+  if (dom === 'humidifier') return levelPop(e, nm, dom, 'humidity', 'min_humidity', 'max_humidity', 0, 100, 'set_humidity', '%', 'available_modes', 'mode', 'set_mode', 'mode', true);
+  if (dom === 'water_heater') return levelPop(e, nm, dom, 'temperature', 'min_temp', 'max_temp', 30, 60, 'set_temperature', '\u00b0', 'operation_list', 'operation_mode', 'set_operation_mode', 'operation_mode', false);
+  // loud, or not undone with a second touch: these ask whatever the panel's lock setting says
+  if (dom === 'siren' && s.state !== 'on') return confirmBox('This will sound ' + nm + '. Are you sure?', function () { call('siren', 'turn_on', e); }, 'No');
+  if (dom === 'update') return s.state === 'on' ? confirmBox('This will install the update for ' + nm + '. Are you sure?', function () { call('update', 'install', e); }, 'No') : null;
+  // typed values and remote controls are not on this kind of panel yet: text, time, date, remote
+  if (['text', 'input_text', 'time', 'date', 'datetime', 'input_datetime', 'remote'].indexOf(dom) >= 0) return;
+  if (dom === 'scene' || dom === 'script') return call(dom, 'turn_on', e);
+  if (dom === 'button' || dom === 'input_button') return call(dom, 'press', e);
+  if (['sensor', 'binary_sensor', 'weather', 'person', 'sun', 'camera', 'calendar', 'todo', 'device_tracker', 'zone'].indexOf(dom) >= 0) return;   // nothing to operate
+  call('homeassistant', 'toggle', e);
+}
 function tap(x) {
-  var t = x.t, dom = domain(t.entity), s = S.states[t.entity];
+  var t = x.t;
   if (t.type === 'nav') return S.design.pages.forEach(function (p, k) { if (p.id === t.page) page(k); });
   if (t.type === 'action' && t.service) { var p = t.service.split('.'); return call(p[0], p[1], t.entity); }
-  if (t.type === 'media' || !s || s.state === 'unavailable') return;
-  if (dom === 'scene' || dom === 'script') return call(dom, 'turn_on', t.entity);
-  if (dom === 'button' || dom === 'input_button') return call(dom, 'press', t.entity);
-  if (['light', 'switch', 'fan', 'input_boolean', 'automation', 'media_player', 'humidifier'].indexOf(dom) >= 0) call('homeassistant', 'toggle', t.entity);
+  if (t.entity) act(t.entity, t.name);
 }
 function page(k) {
   if (k < 0 || k >= S.pages.length) return;
@@ -143,5 +555,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h);
 }
-var VERSION = '0.1';
-P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; build(); subscribe(); };
+var VERSION = '0.4';
+P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); subscribe(); };

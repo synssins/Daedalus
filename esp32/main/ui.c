@@ -464,7 +464,7 @@ static lv_obj_t *bar(lv_obj_t *parent, int lo, int hi, const lv_grad_dsc_t *grad
     return s;
 }
 /* The wheel's picture, made once: the colour by the angle from the top, clockwise; white in the middle. */
-static const lv_image_dsc_t *wheel_image(void)
+const lv_image_dsc_t *wheel_image(void)
 {
     static lv_image_dsc_t dsc;
     static uint8_t *px;
