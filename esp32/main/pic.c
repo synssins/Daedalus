@@ -132,6 +132,30 @@ uint8_t *pic_icon(const char *path, int size)
     return out;
 }
 
+/* ---------- the colour wheel ---------- */
+#define WHEEL 220
+/* The wheel's picture, made once: the colour by the angle from the top, clockwise; white in the middle. */
+const lv_image_dsc_t *wheel_image(void)
+{
+    static lv_image_dsc_t dsc;
+    static uint8_t *px;
+    if (px) return &dsc;
+    px = heap_caps_malloc(WHEEL * WHEEL * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!px) return NULL;
+    for (int y = 0; y < WHEEL; y++) for (int x = 0; x < WHEEL; x++) {
+        float dx = x + .5f - WHEEL / 2, dy = y + .5f - WHEEL / 2, far = sqrtf(dx * dx + dy * dy) / (WHEEL / 2);
+        int h = ((int)(atan2f(dx, -dy) * 180 / 3.14159265f + 360)) % 360;
+        lv_color_t c = lv_color_hsv_to_rgb(h, far > 1 ? 100 : (int)(far * 100), 100);
+        float edge = (1 - far) * (WHEEL / 2);   /* a soft rim, one pixel wide */
+        uint8_t *o = px + (y * WHEEL + x) * 4;
+        o[0] = c.blue; o[1] = c.green; o[2] = c.red; o[3] = edge <= 0 ? 0 : edge >= 1 ? 255 : (uint8_t)(edge * 255);
+    }
+    dsc.header.magic = LV_IMAGE_HEADER_MAGIC; dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    dsc.header.w = dsc.header.h = WHEEL; dsc.header.stride = WHEEL * 4;
+    dsc.data_size = WHEEL * WHEEL * 4; dsc.data = px;
+    return &dsc;
+}
+
 /* ---------- pictures: fetched, decoded, cut to size ---------- */
 typedef struct { int n, w, h; uint32_t gen; char *src; } job_t;
 static QueueHandle_t jobs;

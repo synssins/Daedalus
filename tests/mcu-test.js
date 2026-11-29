@@ -47,7 +47,11 @@ sent.length = 0; handlers[boxOf('lock.fake_door')]('tap');
 const top = () => Object.keys(things).filter(n => things[n].parent === -1), within = (n, kind) => Object.keys(things).filter(k => { let p = things[k].parent; while (p > 0 && p !== +n) p = things[p].parent; return p === +n && things[k].kind === kind; });
 // the signs on a popup's round buttons, left to right: children of a row in the order they were made, rows walked depth first
 const headOrder = root => { const out = [], walk = n => Object.keys(things).filter(k => things[k].parent === +n).forEach(k => { if (things[k].kind === 'label' && /^[-]$/.test(things[k].props.text || '')) out.push(things[k].props.text); walk(k); }); walk(root); return out; };
-const press = (root, word) => { const l = within(root, 'label').find(k => things[k].props.text === word); handlers[things[l].parent]('tap'); };
+// A touch on some words goes to what they sit on. On the screen a box takes a touch unless told not to (touch: false), and one lying over another hides it:
+// so every later-made box under the same parent that takes touches and has no handler is in the way.
+const press = (root, word) => { const l = within(root, 'label').find(k => things[k].props.text === word), target = things[l].parent;
+  const cover = Object.keys(things).find(k => things[k].parent === +target && things[k].kind === 'box' && things[k].props.touch !== false && !handlers[k] && things[k].props.w >= 100 && things[k].props.x === 0 && things[k].props.y === 0);
+  if (cover) throw new Error('a box lies over "' + word + '" and takes its touch'); handlers[target]('tap'); };
 ok('a lock asks first and sends nothing', sent.length === 0 && top().length === 1 && within(top()[0], 'label').some(k => things[k].props.text === 'This will unlock Door. Are you sure?'), within(top()[0] || 0, 'label').map(text));
 press(top()[0], 'Yes');
 ok('yes unlocks a lock without a code', sent.length === 1 && sent[0].service === 'unlock' && sent[0].target.entity_id === 'lock.fake_door' && top().length === 0, sent);
@@ -167,5 +171,13 @@ ok('number: a bar over its range', sent[0].service === 'set_value' && sent[0].se
   press(pb, '');
   sent.length = 0; press(pb, 'Radio One');
   ok('a thing that plays is played, and the browser closes', sent.length === 1 && sent[0].service === 'play_media' && sent[0].service_data.media_content_id === 'r1' && top().length === 0, sent);
+  // more things than fit: whole rows, and two arrows to go through them
+  handlers[art]('tap'); const pb2 = top()[0], many = Array.from({length: 40}, (_, i) => ({title: 'Thing ' + (i + 1), can_expand: false, can_play: true, media_content_id: 't' + i, media_content_type: 'music'}));
+  P.onha(JSON.stringify({id: sent[sent.length - 1].id, type: 'result', success: true, result: {title: 'Media', children: many}}));
+  const listed = () => within(pb2, 'label').map(text).filter(x => /^Thing \d+$/.test(x)), page1 = listed();
+  press(pb2, '\uF078'); const page2 = listed();
+  press(pb2, '\uF077'); const page3 = listed();
+  ok('a long list is shown a page of whole rows at a time; the arrows go down and up', page1[0] === 'Thing 1' && page1.length < 40 && page1.length >= 10 && page2[0] === 'Thing ' + (page1.length + 1) && page3[0] === 'Thing 1', {page1: page1.length, page2: page2[0], page3: page3[0]});
+  press(pb2, '\uF00D');
 }
 console.log(bad ? bad + ' failed' : 'all passed'); process.exit(bad ? 1 : 0);

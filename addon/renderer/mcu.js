@@ -471,14 +471,26 @@ function picture(p, use) {
   ask({type: 'auth/sign_path', path: p, expires: 3600}, function (r) { if (r && r.path) use(r.path); });
 }
 function browse(e, name) {
-  var W = Math.min(900, P.w - 32), inner = W - 52, body = popOpen(name, 'col'), trail = [], tile = Math.floor((inner - 4 * 16) / (inner > 700 ? 5 : inner > 480 ? 4 : 3));
+  var W = Math.min(900, P.w - 32), inner = W - 52, body = popOpen(name, 'col'), trail = [], alive = pop, first = 0;
+  // The list is shown in whole rows, as many as fit; two arrows at its right go up and down through them. A screen
+  // like this one is slow to follow a finger, so nothing here is dragged.
+  // Two rows where the screen is high enough for them: the pictures are sized by the height left under the head and the search line.
+  var gw = inner - 72, room = P.h - 262, most = gw > 700 ? 142 : 132, tile = Math.max(88, Math.min(most, Math.floor(room / 2) - 58));
+  var cols = Math.max(2, Math.floor((gw + 16) / (tile + 16))), rowH = tile + 58, rows = Math.max(1, Math.floor(room / rowH)), per = cols * rows;
   P.set(pop.box, {w: W, minW: 0});
   P.set(body, {w: -100, gap: 14});
-  var bar = P.make('box', body), field = P.make('input', bar), go = mb(bar, 'Search'), grid = P.make('box', body), back = 0, alive = pop;
+  var bar = P.make('box', body), field = P.make('input', bar), go = mb(bar, 'Search'), area = P.make('box', body), grid = 0, back = 0, up = 0, down = 0;
   P.set(bar, {w: -100, h: -1, flow: 'row', gap: 12, hidden: true});
   P.set(field, {w: inner - 150, h: 52, hint: 'Search'});
-  P.set(grid, {w: -100, h: Math.max(160, Math.floor(P.h * .88) - 210), flow: 'wrap', gap: 16, scrollY: true, touch: true});
-  P.on(grid, function () { popTouch(); });
+  P.set(area, {w: inner, h: rows * rowH});
+  var arrow = function (sign, y, step) {
+    var n = P.make('box', area), l = P.make('label', n);
+    P.set(n, {x: inner - 56, y: y, w: 56, h: 56, radius: -1, bg: WHITE, bgOpa: 36, pressOpa: 90});
+    P.set(l, {text: sign, font: 24, center: true});
+    P.on(n, function (what) { if (what !== 'tap') return; popTouch(); var at = trail[trail.length - 1], count = (at.children || []).length, to = first + step * per; if (to >= 0 && to < count) { first = to; page(); } });
+    return n;
+  };
+  up = arrow('\uF077', 0, -1); down = arrow('\uF078', rows * rowH - 56 - (rowH - tile - 46), 1);
   var find = function () {
     var q = P.text(field).trim(), at = trail[trail.length - 1];
     if (!q || !at) return;
@@ -488,25 +500,24 @@ function browse(e, name) {
   };
   P.on(go, function (what) { if (what === 'tap') { popTouch(); find(); } });
   P.on(field, function (what) { if (what === 'value') find(); });
-  var show = function () {
+  /** The rows in view: the things from "first" on, each in its place. */
+  var page = function () {
     var at = trail[trail.length - 1], kids = at.children || [];
-    if (back) { P.del(back); back = 0; }
-    if (trail.length > 1) back = rb(SYM.left, function () { if (trail.length > 1) { trail.pop(); show(); } });
-    P.set(bar, {hidden: !!at.found || !(at.can_search || (trail.length === 1 && (attr(e, 'supported_features') || 0) & 4194304))});
-    P.set(pop.sub, {text: trail.map(function (n) { return n.title; }).filter(Boolean).join(' \u203a ')});
-    P.del(grid);
-    grid = P.make('box', body);
-    P.set(grid, {w: -100, h: Math.max(160, Math.floor(P.h * .88) - 210), flow: 'wrap', gap: 16, scrollY: true, touch: true});
-    P.on(grid, function () { popTouch(); });
-    kids.slice(0, 120).forEach(function (c, k) {
+    if (grid) P.del(grid);
+    grid = P.make('box', area);
+    P.set(grid, {x: 0, y: 0, w: gw, h: rows * rowH});
+    P.set(up, {opa: first > 0 ? 255 : 70}); P.set(down, {opa: first + per < kids.length ? 255 : 70});
+    P.set(up, {hidden: kids.length <= per}); P.set(down, {hidden: kids.length <= per});
+    kids.slice(first, first + per).forEach(function (c, k) {
       var it = P.make('box', grid), th = P.make('box', it), sign = P.make('icon', th), img = P.make('image', th), nm = P.make('label', it);
-      P.set(it, {w: tile, h: tile + 46});
-      P.set(th, {x: 0, y: 0, w: tile, h: tile, radius: 16, clip: true, bg: WHITE, bgOpa: 26, border: WHITE, borderW: 1, borderOpa: 70});
+      P.set(it, {x: (k % cols) * (tile + 16), y: Math.floor(k / cols) * rowH, w: tile, h: tile + 46});
+      P.set(th, {x: 0, y: 0, w: tile, h: tile, radius: 16, clip: true, bg: WHITE, bgOpa: 26, border: WHITE, borderW: 1, borderOpa: 70, touch: false});   // lets the touch through to the thing it lies on
       var icon = c.can_expand ? 'M3 5h7l2 2.5h9V19H3z' : ICONS.play;   // a folder, as the tablet draws one
       if (icon) P.set(sign, {size: Math.floor(tile * .38), icon: icon, tint: WHITE, opa: 140, center: true});
       P.set(img, {x: 0, y: 0, w: tile, h: tile, hidden: true});
       P.set(nm, {x: 0, y: tile + 8, w: tile, h: 38, text: c.title || '', font: 16, dots: true, scroll: true});
-      if (k < 60) picture(c.thumbnail, function (url) { if (pop === alive) { P.set(img, {w: tile, h: tile, src: url, hidden: false}); } });
+      var shown = grid;
+      picture(c.thumbnail, function (url) { if (pop === alive && grid === shown) P.set(img, {w: tile, h: tile, src: url, hidden: false}); });
       var play = function () { call('media_player', 'play_media', e, {media_content_id: c.media_content_id, media_content_type: c.media_content_type}); popClose(); };
       P.on(it, function (what) { if (what !== 'tap') return; popTouch(); if (c.can_expand) open(c); else if (c.can_play) play(); });
       if (c.can_expand && c.can_play) {
@@ -516,6 +527,15 @@ function browse(e, name) {
         P.on(pb, function (what) { if (what === 'tap') play(); });
       }
     });
+  };
+  var show = function () {
+    var at = trail[trail.length - 1];
+    if (back) { P.del(back); back = 0; }
+    if (trail.length > 1) back = rb(SYM.left, function () { if (trail.length > 1) { trail.pop(); show(); } });
+    P.set(bar, {hidden: !!at.found || !(at.can_search || (trail.length === 1 && (attr(e, 'supported_features') || 0) & 4194304))});
+    P.set(pop.sub, {text: trail.map(function (n) { return n.title; }).filter(Boolean).join(' \u203a ')});
+    first = 0;
+    page();
   };
   var open = function (c) {
     var msg = {type: 'media_player/browse_media', entity_id: e};
@@ -675,5 +695,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h + ', type from ' + (S.ttf ? fn : 'the built-in font'));
 }
-var VERSION = '0.13';
+var VERSION = '0.16';
 P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

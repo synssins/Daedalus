@@ -169,6 +169,11 @@ Workshop and is then run by the panel in place of the built-in engine, so tiles 
 firmware. The script is in development and is served only when uploaded with `PUT /admin/api/script`;
 `DELETE /admin/api/script` returns panels to the built-in engine. Script test: `node tests/mcu-test.js`.
 
+`esp32/sim` builds the same engine files, LVGL and JavaScript runtime as a PC program without a window, for
+looking at a panel and operating it by command: the picture is written to a PNG file and a touch is given as a
+line of text. It registers with the Workshop as a device of its own. Build with CMake and a C compiler after an
+`idf.py build` has fetched the components; `--script` runs an engine script from a file.
+
 The panel's orientation is a property of the design: **Orientation** and **Inverted** in the editor's Dashboard
 tab. The firmware turns display and touch to match.
 

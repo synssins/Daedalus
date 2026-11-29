@@ -277,7 +277,8 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         else if (!strcmp(k, "dots")) { if (lv_obj_check_type(o, &lv_label_class)) lv_label_set_long_mode(o, bv ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP); }
         else if (!strcmp(k, "flow")) { const char *s = JS_ToCString(c, v);
             if (s) { lv_obj_set_flex_flow(o, !strcmp(s, "row") ? LV_FLEX_FLOW_ROW : !strcmp(s, "wrap") ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
-                lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); JS_FreeCString(c, s); } }
+                bool col = strcmp(s, "row") && strcmp(s, "wrap");
+                lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, col ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER, col ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER); JS_FreeCString(c, s); } }
         else if (!strcmp(k, "grow")) lv_obj_set_flex_grow(o, iv);
         else if (!strcmp(k, "middle")) { if (bv) lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); }
         else if (!strcmp(k, "bar") && lv_obj_check_type(o, &lv_slider_class)) {

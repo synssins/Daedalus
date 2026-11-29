@@ -4,6 +4,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "freertos/event_groups.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
@@ -227,6 +228,7 @@ static bool hello(char *name, size_t cap)
 /* Nothing is sent from the task that asks: a touch comes from the screen's task, and the screen must never wait
  * for the network. What is to be sent is put in a line; one task of its own sends it. */
 static QueueHandle_t outbox;
+static SemaphoreHandle_t ws_guard;   /* held while the line to Home Assistant is written to, or taken down and put up */
 static void ws_send(cJSON *j)
 {
     char *s = cJSON_PrintUnformatted(j);
@@ -253,9 +255,12 @@ static void sender(void *arg)
     char *s;
     for (;;) {
         if (xQueueReceive(outbox, &s, portMAX_DELAY) != pdTRUE) continue;
-        esp_websocket_client_handle_t c = ha_ws;
         if (s[0] == 1) tell(s + 1);   /* a line for the Workshop's log, from the script */
-        else if (c && esp_websocket_client_is_connected(c)) esp_websocket_client_send_text(c, s, strlen(s), pdMS_TO_TICKS(5000));
+        else {
+            xSemaphoreTake(ws_guard, portMAX_DELAY);
+            if (ha_ws && esp_websocket_client_is_connected(ha_ws)) esp_websocket_client_send_text(ha_ws, s, strlen(s), pdMS_TO_TICKS(3000));
+            xSemaphoreGive(ws_guard);
+        }
         cJSON_free(s);
     }
 }
@@ -381,9 +386,10 @@ static void sockets(bool up)
 {
     char url[220];
     let_in = false;
+    xSemaphoreTake(ws_guard, portMAX_DELAY);
     if (ha_ws) { esp_websocket_client_stop(ha_ws); esp_websocket_client_destroy(ha_ws); ha_ws = NULL; }
     if (ev_ws) { esp_websocket_client_stop(ev_ws); esp_websocket_client_destroy(ev_ws); ev_ws = NULL; }
-    if (!up) return;
+    if (!up) { xSemaphoreGive(ws_guard); return; }
     snprintf(url, sizeof url, "ws://%s:%d/api/websocket", host, port);
     esp_websocket_client_config_t c = {.uri = url, .buffer_size = 4096, .task_stack = 8192, .reconnect_timeout_ms = 5000, .network_timeout_ms = 10000};
     ha_ws = esp_websocket_client_init(&c);
@@ -394,6 +400,7 @@ static void sockets(bool up)
     ev_ws = esp_websocket_client_init(&c);
     esp_websocket_register_events(ev_ws, WEBSOCKET_EVENT_ANY, on_ws, (void *)1);
     esp_websocket_client_start(ev_ws);
+    xSemaphoreGive(ws_guard);
 }
 static void my_build(char *out)   /* which build runs: the start of its own fingerprint, as the Workshop reads it from the file */
 {
@@ -402,8 +409,9 @@ static void my_build(char *out)   /* which build runs: the start of its own fing
 }
 /* The engine itself: a script the Workshop serves. It is asked for at the start and when the Workshop says it
  * changed. With none on offer, the engine built into this firmware draws the panel. */
-static void load_script(void)
+static bool load_script(void)   /* true when the engine changed */
 {
+    bool changed = false;
     static char have[20];
     char path[60], *out;
     snprintf(path, sizeof path, "/api/script?have=%s", have);
@@ -411,10 +419,11 @@ static void load_script(void)
     if (status == 200 && out) {
         cJSON *j = cJSON_Parse(out);
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(j, "text")), *v = cJSON_GetStringValue(cJSON_GetObjectItem(j, "version"));
-        if (text && v) { strlcpy(have, v, sizeof have); ui_status(""); scripted = true; js_load(text); }
+        if (text && v) { strlcpy(have, v, sizeof have); ui_status(""); scripted = true; js_load(text); changed = true; }
         cJSON_Delete(j);
-    } else if (status == 404 && scripted) { scripted = false; have[0] = 0; js_load(NULL); }
+    } else if (status == 404 && scripted) { scripted = false; have[0] = 0; js_load(NULL); changed = true; }
     heap_caps_free(out);
+    return changed;
 }
 /* 200 with a design to draw, 401 when the approval was withdrawn, anything else when the Workshop did not answer. */
 static int load_design(void)
@@ -538,7 +547,7 @@ static void run(void *arg)
             if (ev_ws && !esp_websocket_client_is_connected(ev_ws)) { if (++offline > 30) { offline = 0; status = 0; } } else offline = 0;
             if (b & REFUSED) break;
             if (b & NEW_FIRMWARE) since = 1800;
-            if (b & NEW_SCRIPT) { load_script(); status = 0; }
+            if (b & NEW_SCRIPT && load_script()) status = 0;   /* drawn anew only when the engine really changed: a new connection alone is no reason */
             if (b & NEW_DESIGN || status != 200) status = load_design();
             quiet = status == 200 ? 0 : quiet + 1;   /* a Workshop gone for a minute is looked for again; its address may have changed */
         }
@@ -576,6 +585,7 @@ void net_start(void)
     const esp_timer_create_args_t ta = {.callback = give_up, .name = "give_up"};
     if (esp_timer_create(&ta, &timer) == ESP_OK) esp_timer_start_once(timer, 180ULL * 1000000);
     outbox = xQueueCreate(32, sizeof(char *));
+    ws_guard = xSemaphoreCreateMutex();
     js_start();
     xTaskCreate(sender, "send", 4096, NULL, 4, NULL);
     ui_beat = net_beat = esp_timer_get_time();
