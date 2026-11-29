@@ -332,6 +332,7 @@ static bool load_script(void)   /* true when the engine changed */
 }
 /* What was pulled last time, from flash: the panel is on the screen before the network is. */
 static bool kept;   /* this start drew its panel from flash */
+static int t_wifi, t_found;   /* seconds into this start: on the network, Workshop found */
 static void from_flash(void)
 {
     uint8_t *text, *ver, *design; size_t n;
@@ -346,6 +347,9 @@ static void from_flash(void)
         scripted = shown = kept = true;
         js_load((char *)text);
         js_design((char *)design);
+        cJSON *d = cJSON_Parse((char *)design);
+        screen_design(d);
+        cJSON_Delete(d);
         heap_caps_free(design);
     }
     heap_caps_free(text);
@@ -353,7 +357,7 @@ static void from_flash(void)
 /* 200 with a design to draw, 401 when the approval was withdrawn, anything else when the Workshop did not answer. */
 static int load_design(void)
 {
-    char *out, line[140], build[17];
+    char *out, line[180], build[17];
     int status = http_json("/api/design", NULL, &out);
     if (status == 200 && out) {
         cJSON *doc = cJSON_Parse(out), *d = cJSON_GetObjectItem(doc, "design");
@@ -369,6 +373,7 @@ static int load_design(void)
                 esp_restart();
             }
         }
+        screen_design(cJSON_IsObject(d) ? d : NULL);
         sockets(false);            /* a new line to Home Assistant for every design: the engine asks for its states when it is let in */
         if (scripted && cJSON_IsObject(d)) {
             /* a panel that follows a theme from the Workshop's library gets it beside its design: both go to the engine as one */
@@ -380,7 +385,7 @@ static int load_design(void)
         cJSON_Delete(doc);
         sockets(true);
         my_build(build);
-        snprintf(line, sizeof line, "firmware %s build %s, %dx%d, start reason %d, flash %s, up %d s", FW_VERSION, build, PANEL_W, PANEL_H, (int)esp_reset_reason(), kept ? "drew the panel" : cache_ready() ? "open" : "not open", (int)(esp_timer_get_time() / 1000000));
+        snprintf(line, sizeof line, "firmware %s build %s, %dx%d, start reason %d, flash %s, up %d s, network at %d s, Workshop at %d s", FW_VERSION, build, PANEL_W, PANEL_H, (int)esp_reset_reason(), kept ? "drew the panel" : cache_ready() ? "open" : "not open", (int)(esp_timer_get_time() / 1000000), t_wifi, t_found);
         tell(line);
         { static bool told; char crash[220]; if (!told) { told = true; crash_line(crash, sizeof crash); if (crash[0]) tell(crash); } }
         /* a firmware that got this far works: it is kept. One that does not is given up for the one before it. */
@@ -459,11 +464,13 @@ static void run(void *arg)
         if (!known) ssid[0] = 0;
     }
     known = true;
+    t_wifi = (int)(esp_timer_get_time() / 1000000);
     creds(true);
     mdns_init();
     for (;;) {
         say("Looking for Daedalus Workshop");
         while (!find_workshop()) { ALIVE(); vTaskDelay(pdMS_TO_TICKS(2000)); }
+        if (!t_found) t_found = (int)(esp_timer_get_time() / 1000000);
         key[0] = 0;
         for (int said; (said = hello(name, sizeof name)) != 1;) {
             ALIVE();

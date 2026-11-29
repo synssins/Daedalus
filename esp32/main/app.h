@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include "cJSON.h"
 
-#define FW_VERSION "0.9.3"
+#define FW_VERSION "0.9.4"
 #define PANEL_W 1024   /* the glass as it is built; the picture may be turned on it */
 #define PANEL_H 600
 extern int scr_w, scr_h;   /* the picture as it is drawn now */
@@ -42,5 +42,9 @@ void cache_start(void);
 bool cache_ready(void);
 bool cache_get(const char *name, uint8_t **data, size_t *len);   /* a 0 follows the data, so text can be used as it is */
 bool cache_put(const char *name, const void *data, size_t len);
+
+/* screen.c: the screen's light when the panel is left alone */
+void screen_start(void *touch);          /* the glass, as LVGL knows it; before the screen's task runs */
+void screen_design(const cJSON *design);
 
 void crash_line(char *out, size_t cap);   /* crash.c: the crash before this start, or empty */

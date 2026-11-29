@@ -68,15 +68,21 @@ public class MainActivity extends Activity {
                 return true;
             }
 
-            // The assistant button asks for the microphone. Android asks the person once; after that the page is
-            // not asked again on every tap.
+            // The assistant button asks for the microphone, waking on movement for the camera. Android asks the
+            // person once for each; after that the page is not asked again.
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                java.util.List<String> need = new java.util.ArrayList<>();
+                for (String r : request.getResources()) {
+                    String p = PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r) ? Manifest.permission.CAMERA
+                            : PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r) ? Manifest.permission.RECORD_AUDIO : null;
+                    if (p != null && checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
+                }
+                if (need.isEmpty()) {
                     request.grant(request.getResources());
                 } else {
                     waiting = request;
-                    requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 1);
+                    requestPermissions(need.toArray(new String[0]), 1);
                 }
             }
         });
@@ -87,7 +93,9 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         if (waiting == null) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) waiting.grant(waiting.getResources());
+        boolean all = results.length > 0;
+        for (int r : results) all &= r == PackageManager.PERMISSION_GRANTED;
+        if (all) waiting.grant(waiting.getResources());
         else waiting.deny();
         waiting = null;
     }
@@ -147,7 +155,7 @@ public class MainActivity extends Activity {
                     case "motion": break;  // no depth effect: a television does not tilt
                     case "mic": out.put("error", "no native microphone"); break;  // the page uses the web view's own
                     case "micstat": out.put("on", false); break;
-                    case "brightness": out.put("brightness", 1); break;
+                    case "brightness": main.post(() -> brightness(m, out)); return;  // the window is touched on its own thread
                     default: out.put("error", "unknown cmd");
                 }
                 reply(out);
@@ -155,6 +163,24 @@ public class MainActivity extends Activity {
                 Log.e(TAG, "bridge: " + e);
             }
         }
+    }
+
+    /** The screen's light for this app's window: 0 to 1, or -1 for "as the system has it". A television's light is
+     *  not the app's to set: it answers 1 whatever is asked, and the page darkens itself instead. */
+    void brightness(JSONObject m, JSONObject out) {
+        try {
+            WindowManager.LayoutParams p = getWindow().getAttributes();
+            boolean tv = getPackageManager().hasSystemFeature("android.software.leanback");
+            if (m.has("value") && !tv) {
+                double v = m.optDouble("value", -1);
+                p.screenBrightness = v < 0 ? -1f : (float) Math.min(1, v);
+                getWindow().setAttributes(p);
+            }
+            out.put("brightness", tv ? 1 : (double) p.screenBrightness);
+        } catch (Exception e) {
+            Log.e(TAG, "brightness: " + e);
+        }
+        reply(out);
     }
 
     void ping(JSONObject out) {

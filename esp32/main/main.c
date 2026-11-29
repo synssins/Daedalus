@@ -49,7 +49,9 @@ void app_main(void)
         esp_lcd_touch_set_mirror_y(touch, rot == 270 || rot == 180);
         esp_lcd_touch_set_swap_xy(touch, rot == 90 || rot == 270);
         esp_lv_adapter_touch_config_t tc = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, touch);
-        assert(esp_lv_adapter_register_touch(&tc) != NULL);
+        lv_indev_t *in = esp_lv_adapter_register_touch(&tc);
+        assert(in != NULL);
+        screen_start(in);
     }
     ESP_ERROR_CHECK(esp_lv_adapter_start());
 

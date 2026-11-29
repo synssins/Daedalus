@@ -569,7 +569,9 @@ function overlayFields(d) {
 }
 
 function pageFields() {
-  const e = ed(), d = e.design, p = page();
+  const e = ed(), d = e.design, p = page(), sc = d.screen || {};
+  const scr = f => { change(() => { const s = d.screen || {}; f(s); if (!s.dim && !s.off) delete s.camera; if (Object.keys(s).length) d.screen = s; else delete d.screen; }, {inspect: true}); settle(); };
+  const mins = (k, label) => row(label, h('input', {type: 'number', min: 1, max: 720, value: sc[k], 'aria-label': label, onchange: ev => scr(s => { s[k] = Math.max(1, Math.min(720, Math.round(+ev.target.value) || 1)); })}), h('span', {class: 'note'}, 'minutes'));
   return [h('h2', null, 'Dashboard'),
     row('Name', textIn(p.name, v => change(() => { p.name = v; }, {live: true, keepBoxes: true}))),
     row('Default', h('input', {type: 'checkbox', checked: (d.start || d.pages[0].id) === p.id, 'aria-label': 'Default dashboard', onchange: () => { change(() => { d.start = p.id; }, {inspect: true}); settle(); }})),
@@ -586,7 +588,14 @@ function pageFields() {
     // How the panel is mounted. A device that cannot turn its own picture (a screen on a microcontroller) turns it to this.
     row('Orientation', h('select', {'aria-label': 'Orientation', onchange: ev => { change(() => { if (ev.target.value) d.orientation = ev.target.value; else delete d.orientation; }, {inspect: true}); ed().screen = turned(ed().screen, d.orientation === 'portrait'); fit(); viewEditor(true); settle(); }},
       h('option', {value: ''}, 'Landscape'), h('option', {value: 'portrait', selected: d.orientation === 'portrait'}, 'Portrait'))),
-    row('Inverted', h('input', {type: 'checkbox', checked: d.flip === true, 'aria-label': 'Inverted', onchange: ev => { change(() => { if (ev.target.checked) d.flip = true; else delete d.flip; }, {inspect: true}); settle(); }}))];
+    row('Inverted', h('input', {type: 'checkbox', checked: d.flip === true, 'aria-label': 'Inverted', onchange: ev => { change(() => { if (ev.target.checked) d.flip = true; else delete d.flip; }, {inspect: true}); settle(); }})),
+    // The screen's light when the panel is left alone: dimmed after a time, put out after a time. A touch brings it back.
+    row('Dim screen', h('input', {type: 'checkbox', checked: sc.dim > 0, 'aria-label': 'Dim screen', onchange: ev => scr(s => { if (ev.target.checked) { s.dim = 1; s.level = 20; } else { delete s.dim; delete s.level; } })})),
+    sc.dim > 0 ? mins('dim', 'Dim after') : null,
+    sc.dim > 0 ? row('Dim level', h('input', {type: 'number', min: 1, max: 100, value: sc.level || 20, 'aria-label': 'Dim level', onchange: ev => scr(s => { s.level = Math.max(1, Math.min(100, Math.round(+ev.target.value) || 20)); })}), h('span', {class: 'note'}, '%')) : null,
+    row('Screen off', h('input', {type: 'checkbox', checked: sc.off > 0, 'aria-label': 'Screen off', onchange: ev => scr(s => { if (ev.target.checked) s.off = 5; else delete s.off; })})),
+    sc.off > 0 ? mins('off', 'Off after') : null,
+    sc.dim > 0 || sc.off > 0 ? row('Wake on camera', h('input', {type: 'checkbox', checked: sc.camera === true, 'aria-label': 'Wake on camera', onchange: ev => scr(s => { if (ev.target.checked) s.camera = true; else delete s.camera; })})) : null];
 }
 
 // ---------- keyboard ----------

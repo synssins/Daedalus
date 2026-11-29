@@ -182,6 +182,13 @@ line of text. It registers with the Workshop as a device of its own. Build with 
 The panel's orientation is a property of the design: **Orientation** and **Inverted** in the editor's Dashboard
 tab. The firmware turns display and touch to match.
 
+The screen's light is set in the same place, for every kind of panel. **Dim screen** lowers the backlight to a
+level after a number of minutes without a touch; **Screen off** switches it off after a number of minutes. A touch
+restores it. A touch on a screen that is off only wakes it. The tablet apps set the device's own brightness; a
+television, whose light an app cannot set, is covered in black instead. **Wake on camera** restores the light when
+the tablet's camera sees movement. The camera is open only while the screen is dimmed or off, and the picture
+stays on the tablet. The ESP32 panel has no camera.
+
 ## Usage
 
 1. Open Daedalus Panel on a tablet on the same network as Home Assistant. The tablet is listed under **Tablets**
