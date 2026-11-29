@@ -255,7 +255,9 @@ static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
         else if (!strcmp(k, "font")) lv_obj_set_style_text_font(o, font_px(iv), 0);
         else if (!strcmp(k, "color")) lv_obj_set_style_text_color(o, col, 0);
         else if (!strcmp(k, "textOpa")) lv_obj_set_style_text_opa(o, iv, 0);
-        else if (!strcmp(k, "bg")) { lv_obj_set_style_bg_color(o, col, 0); lv_obj_set_style_bg_grad_color(o, col, 0); }
+        else if (!strcmp(k, "bg")) { lv_obj_set_style_bg_color(o, col, 0); lv_obj_set_style_bg_grad_color(o, col, 0); lv_obj_set_style_bg_grad_stop(o, 255, 0); }
+        else if (!strcmp(k, "gradH")) lv_obj_set_style_bg_grad_dir(o, bv ? LV_GRAD_DIR_HOR : LV_GRAD_DIR_VER, 0);   /* a fade from left to right; give it after grad */
+        else if (!strcmp(k, "gradStop")) lv_obj_set_style_bg_grad_stop(o, iv < 1 ? 1 : iv > 255 ? 255 : iv, 0);   /* where the fade has reached its end colour, 1 to 255 of the length */
         else if (!strcmp(k, "grad")) { lv_obj_set_style_bg_grad_color(o, col, 0); lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0); }
         else if (!strcmp(k, "bgOpa")) lv_obj_set_style_bg_opa(o, iv, 0);
         else if (!strcmp(k, "pressOpa")) lv_obj_set_style_bg_opa(o, iv, LV_STATE_PRESSED);
@@ -412,8 +414,16 @@ static JSValue f_font(JSContext *c, JSValueConst self, int argc, JSValueConst *a
     lv_obj_clean(lv_layer_top());
     lv_obj_clean(lv_screen_active());
     fonts_free();
-    if (path && path[0] && net_get(path, &data, &len) && len > 1000 && (!memcmp(data, "\0\1\0\0", 4) || !memcmp(data, "OTTO", 4) || !memcmp(data, "true", 4))) { ttf = data; ttf_len = len; }
-    else heap_caps_free(data);
+    bool good = path && path[0] && net_get(path, &data, &len) && len > 1000 && (!memcmp(data, "\0\1\0\0", 4) || !memcmp(data, "OTTO", 4) || !memcmp(data, "true", 4));
+    if (good) { cache_put("font.ttf", data, len); cache_put("font.path", path, strlen(path)); }
+    else {
+        /* not to be had now: the same font as last time is in flash */
+        uint8_t *kept = NULL; size_t n = 0;
+        heap_caps_free(data); data = NULL;
+        if (path && cache_get("font.path", &kept, &n) && !strcmp((char *)kept, path)) good = cache_get("font.ttf", &data, &len);
+        heap_caps_free(kept);
+    }
+    if (good) { ttf = data; ttf_len = len; } else heap_caps_free(data);
     if (path) JS_FreeCString(c, path);
     return JS_NewBool(c, ttf != NULL);
 }

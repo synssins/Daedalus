@@ -147,7 +147,7 @@ ok('number: a bar over its range', sent[0].service === 'set_value' && sent[0].se
   const sub = sent.filter(m => m.type === 'subscribe_entities').pop().id, icons = Object.keys(things2).filter(n => things2[n].kind === 'icon' && things2[n].props.icon);
   ok('tiles carry their icons, in the colour of their words', icons.length >= 3 && icons.every(n => /^M/.test(things2[n].props.icon) && things2[n].props.size > 10), icons.map(n => things2[n].props.size));
   P2.onha(JSON.stringify({id: sub, type: 'event', event: {a: {'light.fake_lamp': {s: 'on', a: {}}, 'media_player.fake_hifi': {s: 'playing', a: {media_title: 'Song', entity_picture: '/api/media_player_proxy/media_player.fake_hifi?token=x'}}}}}));
-  const lampIcon = Object.keys(things2).find(n => things2[n].kind === 'icon' && things2[things2[n].parent].props.bgOpa === 232), img = Object.keys(things2).find(n => things2[n].kind === 'image');
+  const lampIcon = Object.keys(things2).find(n => things2[n].kind === 'icon' && things2[things2[n].parent].props.bgOpa === 232), img = Object.keys(things2).find(n => things2[n].kind === 'image' && things2[n].props.src);   // the backdrop has a picture place of its own, empty here
   ok('a lit tile darkens its icon with its words', lampIcon && things2[lampIcon].props.tint === 0x2b1400, lampIcon && things2[lampIcon].props);
   ok('the tile of a player asks for the picture of what plays, at the size of its place', img && things2[img].props.src === '/api/media_player_proxy/media_player.fake_hifi?token=x' && things2[img].props.hidden === false && things2[img].props.w > 40 && things2[img].props.h > 40, img && things2[img].props);
 }
@@ -179,5 +179,22 @@ ok('number: a bar over its range', sent[0].service === 'set_value' && sent[0].se
   press(pb2, '\uF077'); const page3 = listed();
   ok('a long list is shown a page of whole rows at a time; the arrows go down and up', page1[0] === 'Thing 1' && page1.length < 40 && page1.length >= 10 && page2[0] === 'Thing ' + (page1.length + 1) && page3[0] === 'Thing 1', {page1: page1.length, page2: page2[0], page3: page3[0]});
   press(pb2, '\uF00D');
+}
+// a panel that follows a theme from the Workshop's library, with a saved button design on one tile and a backdrop picture
+{ const d = JSON.parse(JSON.stringify(design));
+  d.themeRec = {background: 'bg1', button: 'b1', backgrounds: [{id: 'bg1', color: '#102030', image: 'assets/hill.jpg', dim: 0.2}],
+    buttons: [{id: 'b1', name: 'Plain', style: {fill: 'rgba(74,68,88,1)', fillTo: 'rgba(10,10,10,1)', fadeLen: 30, fillOn: 'rgba(208,188,255,1)', text: '#e8def8', textOn: '#381e72', radius: 20, border: 'rgba(0,0,0,0)', borderWidth: 0}},
+      {id: 'b2', name: 'Neon', style: {fill: 'rgba(10,12,28,.72)', text: '#9ff3ff', radius: 10, border: 'rgba(0,229,255,.9)', borderWidth: 2, gap: 8}}]};
+  d.pages[0].tiles[4].look = 'Neon';
+  P.ondesign(JSON.stringify(d)); P.onha(JSON.stringify({type: 'auth_ok'}));
+  const sub = sent.filter(m => m.type === 'subscribe_entities').pop().id;
+  P.onha(JSON.stringify({id: sub, type: 'event', event: {a: {'light.fake_lamp': {s: 'off', a: {}}, 'lock.fake_door': {s: 'locked', a: {}}}}}));
+  const tileOf = word => things[Object.keys(things).find(n => things[n].kind === 'box' && handlers[n] && labels(n).some(k => things[k].props.text === word))].props;
+  const lampT = tileOf('Lamp'), doorT = tileOf('Door'), scr = Object.keys(things).map(n => things[n]).find(x => x.parent === 0), pics = Object.keys(things).map(n => things[n]).filter(x => x.kind === 'image' && x.props.src === '/assets/hill.jpg');
+  ok('the button look of the theme: its colours, its fade over its own length, no border', lampT.bg === 0x4a4458 && lampT.grad === 0x0a0a0a && lampT.gradStop > 0 && lampT.gradStop < 255 && lampT.radius === 20 && lampT.borderW === 0 && lampT.color === 0xe8def8, lampT);
+  ok('a saved button design by name on one tile: its own colours, border, corner and gap', doorT.bg === 0x0a0c1c && doorT.bgOpa === 184 && doorT.radius === 10 && doorT.borderW === 2 && doorT.border === 0x00e5ff && doorT.color === 0x9ff3ff && doorT.x === 840 && doorT.grad === undefined, doorT);
+  ok('the backdrop: the colour of the theme, its picture, its dimming', scr.props.bg === 0x102030 && pics.length === 1 && pics[0].props.w === 1024 && Object.keys(things).some(n => things[n].props.bgOpa === 51 && things[n].props.touch === false), {bg: scr.props.bg, pics: pics.length});
+  P.onha(JSON.stringify({id: sub, type: 'event', event: {c: {'light.fake_lamp': {'+': {s: 'on'}}}}}));
+  ok('lit, it takes the lit colour and text of its look', tileOf('Lamp').bg === 0xd0bcff && tileOf('Lamp').color === 0x381e72, tileOf('Lamp'));
 }
 console.log(bad ? bad + ' failed' : 'all passed'); process.exit(bad ? 1 : 0);

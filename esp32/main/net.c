@@ -39,32 +39,11 @@ static EventGroupHandle_t flags;
 static char host[40], key[80], dev_id[24], ssid[33], pass[65];
 static int port;
 static esp_websocket_client_handle_t ha_ws, ev_ws;
-static cJSON *design_doc;   /* the whole answer of /api/design; the drawn design points into it */
-static int next_id = 10;
 volatile int64_t ui_beat;
 static volatile int64_t net_beat;
 #define ALIVE() (net_beat = esp_timer_get_time())   /* this task still runs; see watch() */
 static volatile bool joining;   /* a lost connection is taken up again, except while the networks are being listed */
-
-/* ---------- entities ---------- */
-#define MAX_ENTS 400
-static ent_t *ents;
-static int ent_n;
-ent_t *ent_find(const char *id)
-{
-    for (int i = 0; i < ent_n; i++) if (!strcmp(ents[i].id, id)) return &ents[i];
-    return NULL;
-}
-static ent_t *ent_get(const char *id)
-{
-    ent_t *e = ent_find(id);
-    if (e || ent_n >= MAX_ENTS) return e;
-    e = &ents[ent_n++];
-    memset(e, 0, sizeof *e);
-    strlcpy(e->id, id, sizeof e->id);
-    strcpy(e->state, "unavailable");
-    return e;
-}
+static void say(const char *text);   /* a line of words while there is no panel to show */
 
 /* ---------- WiFi ---------- */
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -125,7 +104,7 @@ static bool join(void)
     strlcpy((char *)wc.sta.ssid, ssid, sizeof wc.sta.ssid);
     strlcpy((char *)wc.sta.password, pass, sizeof wc.sta.password);
     snprintf(line, sizeof line, "Connecting to %s", ssid);
-    ui_status(line);
+    say(line);
     xEventGroupClearBits(flags, GOT_IP | LOST);
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     joining = true;
@@ -137,11 +116,13 @@ static bool join(void)
 static int http_json(const char *path, const char *body, char **out)
 {
     char url[200], auth[100];
+    *out = NULL;
+    if (!host[0]) return -1;   /* no Workshop found yet: a panel drawn from flash already has things to say */
     snprintf(url, sizeof url, "http://%s:%d%s", host, port, path);
     esp_http_client_config_t c = {.url = url, .timeout_ms = 8000};
     esp_http_client_handle_t h = esp_http_client_init(&c);
     int blen = body ? strlen(body) : 0, status = -1;
-    *out = NULL;
+    if (!h) return -1;
     esp_http_client_set_method(h, body ? HTTP_METHOD_POST : HTTP_METHOD_GET);
     if (key[0]) { snprintf(auth, sizeof auth, "Bearer %s", key); esp_http_client_set_header(h, "Authorization", auth); }
     if (body) esp_http_client_set_header(h, "Content-Type", "application/json");
@@ -168,6 +149,8 @@ bool net_get(const char *src, uint8_t **out, size_t *len)
 {
     char url[1300];
     bool whole = !strncmp(src, "http", 4);
+    *out = NULL; *len = 0;
+    if (!whole && !host[0]) return false;
     if (whole) strlcpy(url, src, sizeof url); else snprintf(url, sizeof url, "http://%s:%d%s", host, port, src);
     esp_http_client_config_t c = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size_tx = 2048};
     esp_http_client_handle_t h = esp_http_client_init(&c);
@@ -208,16 +191,18 @@ static bool find_workshop(void)
     return ok;
 }
 /* Announce this panel. The Workshop lists it as waiting until it is approved there; then it hands out the key. */
-static bool hello(char *name, size_t cap)
+/* 1: approved, the key is here. 0: the Workshop knows the panel and has not approved it. -1: the Workshop did not answer. */
+static int hello(char *name, size_t cap)
 {
     char body[240], *out;
     snprintf(body, sizeof body, "{\"id\":\"%s\",\"name\":\"ESP32 Panel %s\",\"model\":\"Waveshare ESP32-S3-Touch-LCD-7B\",\"width\":%d,\"height\":%d,\"scale\":1}",
              dev_id, dev_id + strlen(dev_id) - 4, PANEL_W, PANEL_H);
-    bool ok = false;
+    int ok = -1;
     if (http_json("/api/hello", body, &out) == 200 && out) {
         cJSON *j = cJSON_Parse(out), *k = cJSON_GetObjectItem(j, "key"), *n = cJSON_GetObjectItem(j, "name");
+        ok = 0;
         if (cJSON_IsString(n)) strlcpy(name, n->valuestring, cap);
-        if (cJSON_IsString(k)) { strlcpy(key, k->valuestring, sizeof key); ok = true; }
+        if (cJSON_IsString(k)) { strlcpy(key, k->valuestring, sizeof key); ok = 1; }
         cJSON_Delete(j);
     }
     heap_caps_free(out);
@@ -229,12 +214,6 @@ static bool hello(char *name, size_t cap)
  * for the network. What is to be sent is put in a line; one task of its own sends it. */
 static QueueHandle_t outbox;
 static SemaphoreHandle_t ws_guard;   /* held while the line to Home Assistant is written to, or taken down and put up */
-static void ws_send(cJSON *j)
-{
-    char *s = cJSON_PrintUnformatted(j);
-    cJSON_Delete(j);
-    if (s && xQueueSend(outbox, &s, 0) != pdTRUE) cJSON_free(s);
-}
 /* From the script: a message for Home Assistant, or a line for the Workshop's log. Both go in the same line. */
 static void put(const char *text, bool log)
 {
@@ -274,96 +253,19 @@ static void watch(void *arg)
         if (now - ui_beat > 45LL * 1000000 || now - net_beat > 600LL * 1000000) esp_restart();
     }
 }
-void ha_call(const char *domain, const char *service, const char *entity, cJSON *data)
-{
-    cJSON *j = cJSON_CreateObject(), *t = cJSON_CreateObject();
-    cJSON_AddNumberToObject(j, "id", next_id++);
-    cJSON_AddStringToObject(j, "type", "call_service");
-    cJSON_AddStringToObject(j, "domain", domain);
-    cJSON_AddStringToObject(j, "service", service);
-    if (entity && entity[0]) { cJSON_AddStringToObject(t, "entity_id", entity); cJSON_AddItemToObject(j, "target", t); } else cJSON_Delete(t);
-    cJSON_AddItemToObject(j, "service_data", data ? data : cJSON_CreateObject());
-    ws_send(j);
-}
-static void add_entity(cJSON *list, cJSON *e)
-{
-    if (!cJSON_IsString(e) || !strchr(e->valuestring, '.')) return;
-    cJSON *x; cJSON_ArrayForEach(x, list) if (!strcmp(x->valuestring, e->valuestring)) return;
-    cJSON_AddItemToArray(list, cJSON_CreateString(e->valuestring));
-}
-/* Only the entities the design shows are asked for: a whole house is megabytes, a panel is a few dozen. */
-static void subscribe(void)
-{
-    cJSON *j = cJSON_CreateObject(), *list = cJSON_CreateArray(), *page, *tile, *e;
-    cJSON *d = design_doc ? cJSON_GetObjectItem(design_doc, "design") : NULL;
-    cJSON_ArrayForEach(page, cJSON_GetObjectItem(d, "pages")) cJSON_ArrayForEach(tile, cJSON_GetObjectItem(page, "tiles")) {
-        add_entity(list, cJSON_GetObjectItem(tile, "entity"));
-        cJSON_ArrayForEach(e, cJSON_GetObjectItem(tile, "entities")) add_entity(list, e);
-    }
-    cJSON_AddNumberToObject(j, "id", 1);
-    cJSON_AddStringToObject(j, "type", "subscribe_entities");
-    cJSON_AddItemToObject(j, "entity_ids", list);
-    if (cJSON_GetArraySize(list)) ws_send(j); else cJSON_Delete(j);
-    /* the time and the date are Home Assistant's, in its time zone and language; it sends a new line each minute */
-    j = cJSON_CreateObject();
-    cJSON_AddNumberToObject(j, "id", 2);
-    cJSON_AddStringToObject(j, "type", "render_template");
-    cJSON_AddStringToObject(j, "template", "{{ now().strftime('%-I:%M') }}|{{ now().strftime('%A, %B %-d') }}");
-    ws_send(j);
-}
-static void take(const char *id, cJSON *s, cJSON *a, cJSON *gone, bool whole)
-{
-    ent_t *e = ent_get(id); cJSON *x;
-    if (!e) return;
-    if (cJSON_IsString(s)) strlcpy(e->state, s->valuestring, sizeof e->state);
-    if (whole) { cJSON_Delete(e->attrs); e->attrs = a ? cJSON_Duplicate(a, true) : cJSON_CreateObject(); }
-    else {
-        if (!e->attrs) e->attrs = cJSON_CreateObject();
-        cJSON_ArrayForEach(x, a) { cJSON_DeleteItemFromObject(e->attrs, x->string); cJSON_AddItemToObject(e->attrs, x->string, cJSON_Duplicate(x, true)); }
-        cJSON_ArrayForEach(x, gone) if (cJSON_IsString(x)) cJSON_DeleteItemFromObject(e->attrs, x->valuestring);
-    }
-    ui_entity_changed(id);
-}
-/* A group of lights names its members. They are asked for too, so the group's popup can show each one. */
-static void ask_members(void)
-{
-    cJSON *list = cJSON_CreateArray(), *m;
-    int n = ent_n;
-    for (int i = 0; i < n; i++) cJSON_ArrayForEach(m, cJSON_GetObjectItem(ents[i].attrs, "entity_id"))
-        if (cJSON_IsString(m) && strchr(m->valuestring, '.') && !ent_find(m->valuestring) && ent_get(m->valuestring)) cJSON_AddItemToArray(list, cJSON_CreateString(m->valuestring));
-    if (!cJSON_GetArraySize(list)) { cJSON_Delete(list); return; }
-    cJSON *j = cJSON_CreateObject();
-    cJSON_AddNumberToObject(j, "id", 3);
-    cJSON_AddStringToObject(j, "type", "subscribe_entities");
-    cJSON_AddItemToObject(j, "entity_ids", list);
-    ws_send(j);
-}
-static bool scripted;   /* an engine script was pulled and draws the panel; without one, the built-in engine does */
+static bool scripted;   /* there is an engine: pulled now, or kept from last time */
+static bool shown;      /* a panel is on the screen: the firmware's own lines of words stay away */
+static char have[20];   /* which engine script runs */
+/* A line of words in the middle of the screen, while there is no panel to show. */
+static void say(const char *text) { if (!shown) ui_status(text); }
 static void on_ha_message(const char *text)
 {
-    cJSON *m = cJSON_Parse(text), *x;
-    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(m, "type"));
-    if (!type) { cJSON_Delete(m); return; }
-    if (!strcmp(type, "auth_required")) {
-        cJSON *j = cJSON_CreateObject();
-        cJSON_AddStringToObject(j, "type", "auth"); cJSON_AddStringToObject(j, "access_token", key);
-        ws_send(j);
-    } else if (!strcmp(type, "auth_invalid")) xEventGroupSetBits(flags, REFUSED);
-    else if (scripted) { if (!strcmp(type, "auth_ok")) let_in = true; js_ha(text); }   /* everything after signing in is the engine's business */
-    else if (!strcmp(type, "auth_ok")) subscribe();
-    else if (!strcmp(type, "event")) {
-        cJSON *ev = cJSON_GetObjectItem(m, "event");
-        int id = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(m, "id"));
-        if (id == 2) { const char *r = cJSON_GetStringValue(cJSON_GetObjectItem(ev, "result")); if (r) ui_clock(r); }
-        if (id == 1 || id == 3) {
-            cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "a")) take(x->string, cJSON_GetObjectItem(x, "s"), cJSON_GetObjectItem(x, "a"), NULL, true);
-            cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "c")) { cJSON *plus = cJSON_GetObjectItem(x, "+"), *minus = cJSON_GetObjectItem(x, "-");
-                take(x->string, cJSON_GetObjectItem(plus, "s"), cJSON_GetObjectItem(plus, "a"), cJSON_GetObjectItem(minus, "a"), false); }
-            if (id == 1) ask_members();
-            cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "r")) if (cJSON_IsString(x)) { ent_t *e = ent_find(x->valuestring); if (e) { strcpy(e->state, "unavailable"); ui_entity_changed(e->id); } }
-        }
-    }
-    cJSON_Delete(m);
+    /* The first words on a new line are Home Assistant's question for the key, which only this file has. Once the
+     * panel is let in, every message is the engine's business. */
+    if (!let_in && strstr(text, "\"auth_required\"")) { char a[180]; snprintf(a, sizeof a, "{\"type\":\"auth\",\"access_token\":\"%s\"}", key); put(a, false); return; }
+    if (!let_in && strstr(text, "\"auth_invalid\"")) { xEventGroupSetBits(flags, REFUSED); return; }
+    if (!let_in && strstr(text, "\"auth_ok\"")) let_in = true;
+    js_ha(text);
 }
 /* A message can arrive in pieces; it is put together before it is read. */
 static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -407,23 +309,46 @@ static void my_build(char *out)   /* which build runs: the start of its own fing
     const esp_app_desc_t *d = esp_app_get_description();
     for (int i = 0; i < 8; i++) sprintf(out + 2 * i, "%02x", d->app_elf_sha256[i]);
 }
-/* The engine itself: a script the Workshop serves. It is asked for at the start and when the Workshop says it
- * changed. With none on offer, the engine built into this firmware draws the panel. */
+/* The engine itself: a script the Workshop serves. It is asked for at the start, when the Workshop says it changed,
+ * and when the Workshop is reached again. What comes is kept in flash for the next start. */
 static bool load_script(void)   /* true when the engine changed */
 {
     bool changed = false;
-    static char have[20];
     char path[60], *out;
     snprintf(path, sizeof path, "/api/script?have=%s", have);
     int status = http_json(path, NULL, &out);
     if (status == 200 && out) {
         cJSON *j = cJSON_Parse(out);
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(j, "text")), *v = cJSON_GetStringValue(cJSON_GetObjectItem(j, "version"));
-        if (text && v) { strlcpy(have, v, sizeof have); ui_status(""); scripted = true; js_load(text); changed = true; }
+        if (text && v) {
+            strlcpy(have, v, sizeof have); scripted = true; changed = true;
+            js_load(text);
+            cache_put("script.js", text, strlen(text)); cache_put("script.ver", v, strlen(v));
+        }
         cJSON_Delete(j);
-    } else if (status == 404 && scripted) { scripted = false; have[0] = 0; js_load(NULL); changed = true; }
+    } else if (status == 404 && !scripted) say("This Daedalus Workshop is older than this panel.\nUpdate Daedalus Workshop.");
     heap_caps_free(out);
     return changed;
+}
+/* What was pulled last time, from flash: the panel is on the screen before the network is. */
+static bool kept;   /* this start drew its panel from flash */
+static void from_flash(void)
+{
+    uint8_t *text, *ver, *design; size_t n;
+    /* The last start ended in a crash or a watchdog: what is kept may be why, so this start pulls everything anew. */
+    esp_reset_reason_t why = esp_reset_reason();
+    if (why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT) return;
+    for (int i = 0; i < 30 && !cache_ready(); i++) vTaskDelay(pdMS_TO_TICKS(100));   /* a moment for the flash to be opened; not there on the very first start */
+    if (!cache_get("script.js", &text, &n)) return;
+    if (cache_get("design.json", &design, &n)) {
+        /* only an engine that runs counts as had: the Workshop sends no script again to one that says it has it */
+        if (cache_get("script.ver", &ver, &n)) { strlcpy(have, (char *)ver, sizeof have); heap_caps_free(ver); }
+        scripted = shown = kept = true;
+        js_load((char *)text);
+        js_design((char *)design);
+        heap_caps_free(design);
+    }
+    heap_caps_free(text);
 }
 /* 200 with a design to draw, 401 when the approval was withdrawn, anything else when the Workshop did not answer. */
 static int load_design(void)
@@ -444,14 +369,18 @@ static int load_design(void)
                 esp_restart();
             }
         }
-        sockets(false);            /* nothing may read the old design while it is replaced */
-        if (scripted && cJSON_IsObject(d)) { char *t = cJSON_PrintUnformatted(d); if (t) { js_design(t); cJSON_free(t); } }
-        else ui_build(cJSON_IsObject(d) ? d : NULL);
-        cJSON_Delete(design_doc); design_doc = doc;
-        if (!cJSON_IsObject(d)) ui_status("No panel is assigned to this device in Daedalus Workshop");
+        sockets(false);            /* a new line to Home Assistant for every design: the engine asks for its states when it is let in */
+        if (scripted && cJSON_IsObject(d)) {
+            /* a panel that follows a theme from the Workshop's library gets it beside its design: both go to the engine as one */
+            cJSON *th = cJSON_GetObjectItem(doc, "theme");
+            if (cJSON_IsObject(th)) cJSON_AddItemReferenceToObject(d, "themeRec", th);
+            char *t = cJSON_PrintUnformatted(d);
+            if (t) { shown = true; js_design(t); cache_put("design.json", t, strlen(t)); cJSON_free(t); }
+        } else if (!cJSON_IsObject(d)) { shown = false; js_load(NULL); have[0] = 0; scripted = false; ui_status("No panel is assigned to this device in Daedalus Workshop"); }
+        cJSON_Delete(doc);
         sockets(true);
         my_build(build);
-        snprintf(line, sizeof line, "engine esp32 %s build %s, drew %d buttons, %dx%d, start reason %d, up %d s", FW_VERSION, build, ui_tile_count(), PANEL_W, PANEL_H, (int)esp_reset_reason(), (int)(esp_timer_get_time() / 1000000));
+        snprintf(line, sizeof line, "firmware %s build %s, %dx%d, start reason %d, flash %s, up %d s", FW_VERSION, build, PANEL_W, PANEL_H, (int)esp_reset_reason(), kept ? "drew the panel" : cache_ready() ? "open" : "not open", (int)(esp_timer_get_time() / 1000000));
         tell(line);
         { static bool told; char crash[220]; if (!told) { told = true; crash_line(crash, sizeof crash); if (crash[0]) tell(crash); } }
         /* a firmware that got this far works: it is kept. One that does not is given up for the one before it. */
@@ -480,6 +409,7 @@ static bool update_firmware(void)
     heap_caps_free(out);
     if (!want) return false;
     sockets(false);
+    shown = false;   /* the screen is the firmware's until the panel is drawn again */
     ui_status("Updating");
     snprintf(url, sizeof url, "http://%s:%d/api/firmware/" BOARD "?have=%s", host, port, build);
     esp_http_client_config_t hc = {.url = url, .timeout_ms = 15000, .keep_alive_enable = true};
@@ -516,23 +446,30 @@ static void give_up(void *arg)
 static void run(void *arg)
 {
     char name[48] = "", line[140];
+    bool known;
     creds(false);
+    known = ssid[0] != 0;
+    from_flash();
     for (;;) {
         ALIVE();
         if (!ssid[0]) ask_wifi();
         if (join()) break;
-        ssid[0] = 0;
+        /* A network this panel has been on before is waited for: a router that restarts is no reason to ask for
+         * the password again. Only one that was never joined is asked for anew. */
+        if (!known) ssid[0] = 0;
     }
+    known = true;
     creds(true);
     mdns_init();
     for (;;) {
-        ui_status("Looking for Daedalus Workshop");
+        say("Looking for Daedalus Workshop");
         while (!find_workshop()) { ALIVE(); vTaskDelay(pdMS_TO_TICKS(2000)); }
         key[0] = 0;
-        while (!hello(name, sizeof name)) {
+        for (int said; (said = hello(name, sizeof name)) != 1;) {
             ALIVE();
-            snprintf(line, sizeof line, "Waiting for approval in Daedalus Workshop\n%s", name[0] ? name : dev_id);
-            ui_status(line);
+            /* Not approved, or no longer: the panel is not shown. A Workshop that does not answer is waited for
+             * with the kept panel on the screen. */
+            if (said == 0) { snprintf(line, sizeof line, "Waiting for approval in Daedalus Workshop\n%s", name[0] ? name : dev_id); shown = false; ui_status(line); }
             vTaskDelay(pdMS_TO_TICKS(4000));
         }
         xEventGroupClearBits(flags, NEW_DESIGN | REFUSED);
@@ -565,7 +502,6 @@ void net_init(void)
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(dev_id, sizeof dev_id, "esp32-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     flags = xEventGroupCreate();
-    ents = heap_caps_calloc(MAX_ENTS, sizeof(ent_t), BIG);
     wifi_init_config_t wic = WIFI_INIT_CONFIG_DEFAULT();
     const char *step = "netif";
     if ((e = esp_netif_init()) == ESP_OK) { step = "event loop"; e = esp_event_loop_create_default(); }

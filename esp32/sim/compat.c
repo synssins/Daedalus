@@ -138,3 +138,29 @@ jpeg_error_t jpeg_dec_process(jpeg_dec_handle_t h, jpeg_dec_io_t *io)
     return r;
 }
 jpeg_error_t jpeg_dec_close(jpeg_dec_handle_t h) { free(h); return JPEG_ERR_OK; }
+
+/* ---------- what the chip keeps in its flash: files beside the program here ---------- */
+bool cache_ready(void) { return true; }
+bool cache_get(const char *name, uint8_t **data, size_t *len)
+{
+    char path[80]; snprintf(path, sizeof path, "sim-cache-%s", name);
+    FILE *f = fopen(path, "rb");
+    *data = NULL; *len = 0;
+    if (!f) return false;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc(n + 1);
+    bool ok = n > 0 && fread(b, 1, n, f) == (size_t)n;
+    fclose(f);
+    if (!ok) { free(b); return false; }
+    b[n] = 0; *data = b; *len = n;
+    return true;
+}
+bool cache_put(const char *name, const void *data, size_t len)
+{
+    char path[80]; snprintf(path, sizeof path, "sim-cache-%s", name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len;
+    fclose(f);
+    return ok;
+}

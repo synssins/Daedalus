@@ -206,7 +206,12 @@ static void load_design(void)
     buf_t b;
     if (workshop("/api/design", NULL, &b) == 200 && b.p) {
         cJSON *doc = cJSON_Parse(b.p), *d = cJSON_GetObjectItem(doc, "design");
-        if (cJSON_IsObject(d)) { char *t = cJSON_PrintUnformatted(d); js_design(t); free(t); ha_restart = 1; }   /* a new line to Home Assistant for every design, as on the chip */
+        if (cJSON_IsObject(d)) {
+            /* a panel that follows a theme from the Workshop's library gets it beside its design: both go to the engine as one */
+            cJSON *th = cJSON_GetObjectItem(doc, "theme");
+            if (cJSON_IsObject(th)) cJSON_AddItemReferenceToObject(d, "themeRec", th);
+            char *t = cJSON_PrintUnformatted(d); js_design(t); free(t); ha_restart = 1;
+        }   /* a new line to Home Assistant for every design, as on the chip */
         else { printf("no panel is assigned to this device in the Workshop\n"); fflush(stdout); }
         cJSON_Delete(doc);
     }

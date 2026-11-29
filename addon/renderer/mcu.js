@@ -22,6 +22,7 @@ function wanted() {
   S.design.pages.forEach(function (p) { p.tiles.forEach(function (t) {
     [t.entity].concat(t.entities || []).forEach(function (e) { if (e && e.indexOf('.') > 0) seen[e] = 1; });
   }); });
+  if (((S.theme || {}).night || {}).mode) seen['sun.sun'] = 1;   // a theme with a night backdrop follows the sun
   return Object.keys(seen);
 }
 /** Home Assistant numbers every request; the answers to these carry the states. */
@@ -54,6 +55,7 @@ P.onha = function (text) {
   }
   (ev.r || []).forEach(function (x) { if (S.states[x]) { S.states[x].state = 'unavailable'; touched[x] = 1; } });
   S.tiles.forEach(function (t) { if (touched[t.t.entity]) show(t); });
+  if (touched['sun.sun']) paintBack();
   members();
   if (pop && pop.redraw) pop.redraw();
 };
@@ -85,13 +87,20 @@ function show(x) {
   } else { if (!name) name = t.entity || t.label || ''; else line = t.label || ''; }
   P.set(x.n, {text: name});
   P.set(x.l, {text: line});
-  if (!x.flat) P.set(x.box, lit ? {bg: ON_TOP, grad: ON_FOOT, bgOpa: 232, color: S.textOn} : {bg: S.fill, bgOpa: S.fillOpa, color: S.text});
-  if (x.icon) P.set(x.icon, {tint: lit ? S.textOn : S.text});
+  if (!x.flat) {
+    var face = lit ? x.on : x.off;
+    // a button design may ask for a lit light's own colour and level in place of its lit look
+    if (lit && x.lightState && dom === 'light') { var rgb = s.attributes.rgb_color || [255, 214, 170], br = (s.attributes.brightness || 255) / 255;
+      face = {bg: (rgb[0] << 16) | (rgb[1] << 8) | rgb[2], bgOpa: Math.round(90 + 150 * br)}; }
+    P.set(x.box, face);
+    P.set(x.box, {color: lit ? x.textOn : x.text});
+  }
+  if (x.icon) P.set(x.icon, {tint: lit && !x.flat ? x.textOn : x.text});
   if (x.art) {
     var pic = (s && s.attributes.entity_picture) || '';
     if (pic !== x.pic) { x.pic = pic; P.set(x.art, {w: x.artW, h: x.artH, src: pic, hidden: !pic}); P.set(x.sign, {hidden: !!pic}); }
   }
-  P.set(x.box, {opa: s && !known ? 140 : 255});
+  P.set(x.box, {opa: s && !known ? Math.round(x.opa * .55) : x.opa});
   if (x.play) P.set(x.play, {text: s && s.state === 'playing' ? '' : ''});
 }
 
@@ -611,33 +620,81 @@ function colour(s, fallback) {
   if ((m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/.exec(s))) return [(+m[1] << 16) | (+m[2] << 8) | +m[3], m[4] === undefined ? 255 : Math.round(+m[4] * 255)];
   return fallback;
 }
+// ---------- the look ----------
+/** A panel either carries its own look, or follows a theme from the Workshop's library. The theme arrives beside
+ *  the design and is folded in here, so changing a theme changes every panel that follows it. */
+function resolveTheme(d, rec) {
+  var own = d.theme || {}, k;
+  if (!rec) { var plain = {looks: {}}; for (k in own) plain[k] = own[k]; return plain; }
+  var bgs = rec.backgrounds || [], btns = rec.buttons || [], bg = function (id) { return bgs.filter(function (b) { return b.id === id; })[0]; };
+  var byId = function (id) { return btns.filter(function (b) { return b.id === id; })[0]; };
+  var looks = {}; btns.forEach(function (b) { looks[b.name] = b.style || {}; looks[b.id] = b.style || {}; });
+  var night = {}; for (k in own.night || {}) night[k] = own.night[k];
+  if (night.bg && bg(night.bg)) night.background = bg(night.bg);
+  return {background: bg(d.bg) || bg(rec.background) || bgs[0] || own.background || {}, tile: (byId(rec.button) || btns[0] || {}).style || own.tile || {}, looks: looks, night: night, text: own.text, font: own.font};
+}
+var merge = function () { var out = {}, k; for (var i = 0; i < arguments.length; i++) for (k in arguments[i] || {}) if (arguments[i][k] != null) out[k] = arguments[i][k]; return out; };
+/** A button's face when off: one colour, or a fade that runs a fixed length and then holds its end colour. */
+function faceOff(L, w, h) {
+  var c = colour(L.fill, [WHITE, 38]), p = {bg: c[0], bgOpa: c[1]};
+  if (L.fillTo) { var across = L.fadeDir === 'right'; p.grad = colour(L.fillTo, c)[0]; p.gradH = across; p.gradStop = Math.round(Math.min(1, (L.fadeLen || 160) / (across ? w : h)) * 255); }
+  return p;
+}
+/** Its face when lit: the look's own "on" colour or fade, or the warm one every theme starts with. */
+function faceOn(L) {
+  var m = String(L.fillOn || '').match(/rgba?\([^)]*\)|#[0-9a-fA-F]{6}/g) || [];
+  if (!m.length) return {bg: ON_TOP, bgOpa: 232, grad: ON_FOOT, gradH: false, gradStop: 255};
+  var a = colour(m[0], [ON_TOP, 232]), p = {bg: a[0], bgOpa: a[1]};
+  if (m[1]) { p.grad = colour(m[1], a)[0]; p.gradH = false; p.gradStop = 255; }
+  return p;
+}
+/** The backdrop: the theme's colour, its picture over that, and how far it is dimmed. A theme may have another for the night. */
+function paintBack() {
+  var th = S.theme, n = th.night || {}, sun = S.states['sun.sun'];
+  var bg = n.mode === 'switch' && n.background && sun && sun.state === 'below_horizon' ? n.background : th.background || {};
+  if (bg === S.bgShown) return;
+  S.bgShown = bg;
+  var pic = bg.image && /\.jpe?g$/i.test(bg.image) ? '/' + String(bg.image).replace(/^\//, '') : '';   // this kind of panel reads JPEG pictures
+  P.set(S.scr, {bg: colour(bg.color, [0x141a5c, 255])[0], bgOpa: 255});
+  P.set(S.bgPic, {x: 0, y: 0, w: P.w, h: P.h, src: pic, hidden: !pic});
+  P.set(S.bgDim, {bg: 0, bgOpa: Math.round(clamp(bg.dim || 0, 0, 1) * 255)});
+}
 function build() {
-  var d = S.design, th = d.theme || {}, tt = th.tile || {}, cols = (d.grid || {}).cols || 64, rows = (d.grid || {}).rows || 48;
-  var cw = P.w / cols, ch = P.h / rows, gap = tt.gap == null ? 5 : tt.gap, radius = tt.radius == null ? 22 : tt.radius;
-  var fill = colour(tt.fill, [WHITE, 38]), back = colour((th.background || {}).color, [0x141a5c, 255]);
-  S.fill = fill[0]; S.fillOpa = fill[1]; S.text = colour(th.text || tt.text, [WHITE, 255])[0]; S.textOn = colour(tt.textOn, [ON_TEXT, 255])[0]; S.tiles = []; S.pages = []; S.page = 0;
+  var d = S.design, th = S.theme = resolveTheme(d, d.themeRec), tt = th.tile || {}, cols = (d.grid || {}).cols || 64, rows = (d.grid || {}).rows || 48;
+  var cw = P.w / cols, ch = P.h / rows, base = merge({text: th.text}, tt);
+  S.looks = th.looks || {}; S.bgShown = null;
+  S.tiles = []; S.pages = []; S.page = 0;
   P.clear();
   // Fonts come with Daedalus, never from the device: the theme names one of the five, or a font file put in through
   // the Workshop. A panel saved when fonts were the device's own is given the nearest of the five.
-  var fv = th.font || tt.font || '', FILE = /.(ttf|otf)$/i;
+  var fv = th.font || tt.font || '', FILE = /\.(ttf|otf)$/i;
   var fn = !fv ? 'Inter' : ['Inter', 'Nunito', 'Jost', 'Gelasio', 'JetBrainsMono'].indexOf(fv) >= 0 || FILE.test(fv) ? fv : /Rounded/.test(fv) ? 'Nunito' : /Futura/.test(fv) ? 'Jost' : /Georgia/.test(fv) ? 'Gelasio' : /Menlo/.test(fv) ? 'JetBrainsMono' : 'Inter';
   var path = FILE.test(fn) ? '/assets/' + fn : '/renderer/fonts/static/' + fn + '-600.ttf';
   if (P.font && (path !== S.fontPath || !S.ttf)) { S.fontPath = path; S.ttf = P.font(path); }   // asked for again while it has not come
-  var scr = P.make('box', 0);
-  P.set(scr, {x: 0, y: 0, w: P.w, h: P.h, bg: back[0], bgOpa: 255});
+  var scr = S.scr = P.make('box', 0);
+  S.bgPic = P.make('image', scr); S.bgDim = P.make('box', scr);
+  P.set(scr, {x: 0, y: 0, w: P.w, h: P.h});
+  P.set(S.bgDim, {x: 0, y: 0, w: P.w, h: P.h, touch: false});
+  paintBack();
   d.pages.forEach(function (pg, k) {
     var pn = P.make('box', scr);
     P.set(pn, {x: 0, y: 0, w: P.w, h: P.h, hidden: true});
     S.pages.push(pn);
     if (pg.id === d.start) S.page = k;
     pg.tiles.forEach(function (t) {
+      // The tile's look: the theme's button, then a saved button design by name, then this tile's own overrides.
+      var own = merge(S.looks[t.look], t.style), L = merge(base, own), gap = L.gap == null ? 5 : L.gap, radius = L.radius == null ? 22 : L.radius;
+      if (own.fill && !own.fillTo) delete L.fillTo;   // a look with a plain colour of its own does not take the theme's fade
       var x = Math.floor(t.x * cw) + gap, y = Math.floor(t.y * ch) + gap, w = Math.floor(t.w * cw) - 2 * gap, h = Math.floor(t.h * ch) - 2 * gap;
       var clock = t.type === 'clock', media = t.type === 'media', flat = !!t.flat || t.type === 'label';
       // the size of the words follows the tile, as on a tablet
       var u = Math.max(11, Math.min(h * .2, w * .11, 64));
-      var box = P.make('box', pn), rec = {t: t, box: box, flat: flat};
+      var box = P.make('box', pn), edge = colour(L.border, [WHITE, 102]);
+      var rec = {t: t, box: box, flat: flat, off: faceOff(L, w, h), on: faceOn(L), text: colour(L.text, [WHITE, 255])[0], textOn: colour(L.textOn, [ON_TEXT, 255])[0],
+        opa: L.opacity == null ? 255 : Math.round(clamp(L.opacity, 0, 1) * 255), lightState: L.lightState === true};
       P.set(box, {x: x, y: y, w: w, h: h, radius: radius, clip: true, sink: 2});
-      if (!flat) P.set(box, {border: WHITE, borderW: 1, borderOpa: 80}); else P.set(box, {color: S.text});
+      if (!flat) P.set(box, {border: edge[0], borderW: L.borderWidth == null ? 1 : L.borderWidth, borderOpa: edge[1]}); else P.set(box, {color: rec.text});
+      if (L.image && /\.jpe?g$/i.test(L.image) && !flat) { var pic = P.make('image', box); P.set(pic, {x: 0, y: 0, w: w, h: h, src: '/' + String(L.image).replace(/^\//, '')}); }   // a button design's own picture
       // the height of a line of type: any size from the panel's font file; one of seven from the built-in font
       var lineH = function (px) { return S.ttf ? Math.round(Math.floor(px) * 1.22) : Math.round((px >= 48 ? 48 : px >= 40 ? 40 : px >= 32 ? 32 : px >= 28 ? 28 : px >= 24 ? 24 : px >= 20 ? 20 : px >= 16 ? 16 : 14) * 1.2); };
       var words2 = function (parent, left, top, width, big, small) {   // a name and a line under it
@@ -695,5 +752,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h + ', type from ' + (S.ttf ? fn : 'the built-in font'));
 }
-var VERSION = '0.16';
+var VERSION = '0.17';
 P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

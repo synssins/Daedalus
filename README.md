@@ -164,10 +164,15 @@ Later firmware is fetched over the network. The Workshop serves one firmware fil
 the file when its build differs and returns to the previous firmware when the new one does not reach the Workshop
 within three minutes. A firmware file is uploaded with `PUT /admin/api/firmware/waveshare-s3-7b`.
 
-The firmware contains a JavaScript runtime (quickjs-ng). An engine script (`web/mcu.js`) can be served by the
-Workshop and is then run by the panel in place of the built-in engine, so tiles and popups change without new
-firmware. The script is in development and is served only when uploaded with `PUT /admin/api/script`;
-`DELETE /admin/api/script` returns panels to the built-in engine. Script test: `node tests/mcu-test.js`.
+The firmware contains a JavaScript runtime (quickjs-ng) and no tiles or popups of its own. The Workshop serves
+the engine script (`web/mcu.js`), and the panel runs it, so tiles and popups change without new firmware. The
+script applies themes, button designs and backgrounds from the theme editor. `PUT /admin/api/script` replaces the
+served script with an uploaded one; `DELETE /admin/api/script` returns to the served one. Script test:
+`node tests/mcu-test.js`.
+
+The panel keeps the last engine script, design and font in its flash. At power-on the panel is drawn from flash
+before the network is joined, and stays on the screen while the Workshop does not answer. A start that follows a
+crash skips the kept copy and fetches all three again.
 
 `esp32/sim` builds the same engine files, LVGL and JavaScript runtime as a PC program without a window, for
 looking at a panel and operating it by command: the picture is written to a PNG file and a touch is given as a

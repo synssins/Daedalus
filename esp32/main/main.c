@@ -19,6 +19,7 @@ void app_main(void)
     cJSON_Hooks hooks = {.malloc_fn = big_malloc, .free_fn = heap_caps_free};
     cJSON_InitHooks(&hooks);
     net_init();
+    cache_start();
 
     /* How the panel hangs is part of its design. The turn it asked for last is kept, and the screen starts in it. */
     nvs_handle_t h;

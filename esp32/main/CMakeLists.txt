@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "net.c" "ui.c" "js.c" "pic.c" "crash.c"
+    SRCS "main.c" "net.c" "ui.c" "js.c" "pic.c" "crash.c" "cache.c"
     INCLUDE_DIRS "."
     WHOLE_ARCHIVE
     )
