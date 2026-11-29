@@ -1,0 +1,324 @@
+/* The engine is a script. The Workshop serves it, the panel pulls it and runs it here, so what a tile is and what
+ * a popup does can change without a new firmware. The script is JavaScript, as the tablet engine is.
+ *
+ * This file is the script's whole world, the object P:
+ *   P.w, P.h                     the picture's size
+ *   P.make(kind, parent)         a thing on the screen: 'box', 'label' or 'slider'; parent 0 is the panel, -1 the
+ *                                layer over it. Gives a number to name it by.
+ *   P.set(n, {...})              how it looks and where it is (see props below)
+ *   P.on(n, fn)                  fn(what, x, y, value) on 'tap', 'press', 'drag', 'release', 'value'
+ *   P.del(n)  P.clear()          take one thing away, or everything
+ *   P.send(text)                 a message to Home Assistant's websocket, through the Workshop
+ *   P.timer(fn, ms, again)       call fn later, or again and again; gives a number for P.cancel(n)
+ *   P.now()  P.log(text)         milliseconds since start; a line in the Workshop's log
+ *   P.onha = fn(text)            a message from Home Assistant
+ *   P.ondesign = fn(text)        the panel's design, at the start and whenever it changes
+ *
+ * One task runs the script. A touch, a message and a new design are put in a line for it; nothing else calls
+ * into the script, and the screen never waits for it. */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#include "esp_lv_adapter.h"
+#include "esp_timer.h"
+#include "lvgl.h"
+#include "quickjs.h"
+#include "app.h"
+
+#define BIG (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define MAX_OBJ 1500
+#define MAX_TIMER 48
+enum { EV_TOUCH, EV_HA, EV_DESIGN, EV_SCRIPT };
+typedef struct { int type, n, x, y, value; const char *what; char *text; } ev_t;
+typedef struct { JSValue fn; int64_t due; int period; bool used; } tm_t;
+
+static QueueHandle_t line;
+static JSRuntime *rt;
+static JSContext *ctx;
+static lv_obj_t **objs;
+static JSValue *cbs;
+static tm_t timers[MAX_TIMER];
+static char *last_design;
+static volatile bool active;
+
+bool js_active(void) { return active; }
+
+/* everything the script allocates lives in the large external memory */
+static void *m_calloc(void *o, size_t n, size_t s) { return heap_caps_calloc(n, s, BIG); }
+static void *m_malloc(void *o, size_t s) { return heap_caps_malloc(s, BIG); }
+static void m_free(void *o, void *p) { heap_caps_free(p); }
+static void *m_realloc(void *o, void *p, size_t s) { return heap_caps_realloc(p, s, BIG); }
+static size_t m_size(const void *p) { return p ? heap_caps_get_allocated_size((void *)p) : 0; }
+
+static void post(ev_t e) { if (!line || xQueueSend(line, &e, 0) != pdTRUE) heap_caps_free(e.text); }
+static char *copy(const char *s) { size_t n = strlen(s) + 1; char *c = heap_caps_malloc(n, BIG); if (c) memcpy(c, s, n); return c; }
+void js_ha(const char *text) { if (active) post((ev_t){.type = EV_HA, .text = copy(text)}); }
+void js_design(const char *text) { post((ev_t){.type = EV_DESIGN, .text = copy(text)}); }
+void js_load(const char *source) { post((ev_t){.type = EV_SCRIPT, .text = source ? copy(source) : NULL}); }
+
+/* ---------- things on the screen ---------- */
+static lv_obj_t *obj_of(int n) { return n == 0 ? lv_screen_active() : n == -1 ? lv_layer_top() : n > 0 && n < MAX_OBJ ? objs[n] : NULL; }
+static void on_gone(lv_event_t *ev)
+{
+    int n = (int)(intptr_t)lv_event_get_user_data(ev);
+    if (n <= 0 || n >= MAX_OBJ) return;
+    objs[n] = NULL;
+    if (ctx && !JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
+}
+/* runs in the screen's task: only notes what happened */
+static void on_touch(lv_event_t *ev)
+{
+    int n = (int)(intptr_t)lv_event_get_user_data(ev);
+    lv_event_code_t c = lv_event_get_code(ev);
+    lv_obj_t *o = lv_event_get_target(ev);
+    lv_point_t p = {0, 0}; lv_area_t a;
+    lv_indev_t *in = lv_indev_active();
+    if (in) lv_indev_get_point(in, &p);
+    lv_obj_get_coords(o, &a);
+    post((ev_t){.type = EV_TOUCH, .n = n, .x = p.x - a.x1, .y = p.y - a.y1,
+        .value = lv_obj_check_type(o, &lv_slider_class) ? lv_slider_get_value(o) : 0,
+        .what = c == LV_EVENT_SHORT_CLICKED ? "tap" : c == LV_EVENT_PRESSED ? "press" : c == LV_EVENT_PRESSING ? "drag" : c == LV_EVENT_RELEASED ? "release" : "value"});
+}
+static const lv_font_t *font_px(int px)
+{
+    static const struct { int px; const lv_font_t *f; } fonts[] = {{48, &lv_font_montserrat_48}, {40, &lv_font_montserrat_40}, {32, &lv_font_montserrat_32},
+        {28, &lv_font_montserrat_28}, {24, &lv_font_montserrat_24}, {20, &lv_font_montserrat_20}, {16, &lv_font_montserrat_16}};
+    for (size_t i = 0; i < sizeof fonts / sizeof fonts[0]; i++) if (px >= fonts[i].px) return fonts[i].f;
+    return &lv_font_montserrat_14;
+}
+static JSValue f_make(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t parent = 0; int n = 1;
+    const char *kind = JS_ToCString(c, argv[0]);
+    if (argc > 1) JS_ToInt32(c, &parent, argv[1]);
+    lv_obj_t *p = obj_of(parent), *o = NULL;
+    while (n < MAX_OBJ && objs[n]) n++;
+    if (p && kind && n < MAX_OBJ) {
+        if (!strcmp(kind, "label")) o = lv_label_create(p);
+        else if (!strcmp(kind, "slider")) o = lv_slider_create(p);
+        else { o = lv_obj_create(p); lv_obj_remove_style_all(o); lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE); }
+    }
+    if (kind) JS_FreeCString(c, kind);
+    if (!o) return JS_NewInt32(c, 0);
+    objs[n] = o;
+    lv_obj_add_event_cb(o, on_gone, LV_EVENT_DELETE, (void *)(intptr_t)n);
+    return JS_NewInt32(c, n);
+}
+/* The looks of a thing, by name. Colours are 0xRRGGBB numbers; a size of -1 means "as large as what is in it". */
+static JSValue f_set(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t n = 0;
+    JS_ToInt32(c, &n, argv[0]);
+    lv_obj_t *o = n > 0 ? obj_of(n) : NULL;
+    JSPropertyEnum *keys; uint32_t count;
+    if (!o || argc < 2 || JS_GetOwnPropertyNames(c, &keys, &count, argv[1], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return JS_UNDEFINED;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *k = JS_AtomToCString(c, keys[i].atom);
+        JSValue v = JS_GetProperty(c, argv[1], keys[i].atom);
+        int32_t iv = 0; JS_ToInt32(c, &iv, v);
+        bool bv = JS_ToBool(c, v) > 0;
+        lv_color_t col = lv_color_hex((uint32_t)iv);
+        if (!k) { JS_FreeValue(c, v); continue; }
+        if (!strcmp(k, "x")) lv_obj_set_x(o, iv);
+        else if (!strcmp(k, "y")) lv_obj_set_y(o, iv);
+        else if (!strcmp(k, "w")) lv_obj_set_width(o, iv < 0 ? LV_SIZE_CONTENT : iv);
+        else if (!strcmp(k, "h")) lv_obj_set_height(o, iv < 0 ? LV_SIZE_CONTENT : iv);
+        else if (!strcmp(k, "text")) { const char *s = JS_ToCString(c, v); if (s && lv_obj_check_type(o, &lv_label_class)) lv_label_set_text(o, s); if (s) JS_FreeCString(c, s); }
+        else if (!strcmp(k, "font")) lv_obj_set_style_text_font(o, font_px(iv), 0);
+        else if (!strcmp(k, "color")) lv_obj_set_style_text_color(o, col, 0);
+        else if (!strcmp(k, "textOpa")) lv_obj_set_style_text_opa(o, iv, 0);
+        else if (!strcmp(k, "bg")) { lv_obj_set_style_bg_color(o, col, 0); lv_obj_set_style_bg_grad_color(o, col, 0); }
+        else if (!strcmp(k, "grad")) { lv_obj_set_style_bg_grad_color(o, col, 0); lv_obj_set_style_bg_grad_dir(o, LV_GRAD_DIR_VER, 0); }
+        else if (!strcmp(k, "bgOpa")) lv_obj_set_style_bg_opa(o, iv, 0);
+        else if (!strcmp(k, "pressOpa")) lv_obj_set_style_bg_opa(o, iv, LV_STATE_PRESSED);
+        else if (!strcmp(k, "radius")) lv_obj_set_style_radius(o, iv < 0 ? LV_RADIUS_CIRCLE : iv, 0);
+        else if (!strcmp(k, "clip")) lv_obj_set_style_clip_corner(o, bv, 0);
+        else if (!strcmp(k, "border")) lv_obj_set_style_border_color(o, col, 0);
+        else if (!strcmp(k, "borderW")) lv_obj_set_style_border_width(o, iv, 0);
+        else if (!strcmp(k, "borderOpa")) lv_obj_set_style_border_opa(o, iv, 0);
+        else if (!strcmp(k, "opa")) lv_obj_set_style_opa(o, iv, 0);
+        else if (!strcmp(k, "pad")) lv_obj_set_style_pad_all(o, iv, 0);
+        else if (!strcmp(k, "gap")) { lv_obj_set_style_pad_row(o, iv, 0); lv_obj_set_style_pad_column(o, iv, 0); }
+        else if (!strcmp(k, "sink")) lv_obj_set_style_translate_y(o, iv, LV_STATE_PRESSED);
+        else if (!strcmp(k, "hidden")) { if (bv) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); }
+        else if (!strcmp(k, "touch")) { if (bv) lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE); }
+        else if (!strcmp(k, "center")) { if (bv) lv_obj_center(o); }
+        else if (!strcmp(k, "dots")) { if (lv_obj_check_type(o, &lv_label_class)) lv_label_set_long_mode(o, bv ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP); }
+        else if (!strcmp(k, "flow")) { const char *s = JS_ToCString(c, v);
+            if (s) { lv_obj_set_flex_flow(o, !strcmp(s, "row") ? LV_FLEX_FLOW_ROW : !strcmp(s, "wrap") ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
+                lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); JS_FreeCString(c, s); } }
+        else if (!strcmp(k, "grow")) lv_obj_set_flex_grow(o, iv);
+        else if (!strcmp(k, "min")) { if (lv_obj_check_type(o, &lv_slider_class)) lv_slider_set_range(o, iv, lv_slider_get_max_value(o)); }
+        else if (!strcmp(k, "max")) { if (lv_obj_check_type(o, &lv_slider_class)) lv_slider_set_range(o, lv_slider_get_min_value(o), iv); }
+        else if (!strcmp(k, "value")) { if (lv_obj_check_type(o, &lv_slider_class) && !lv_slider_is_dragged(o)) lv_slider_set_value(o, iv, LV_ANIM_OFF); }
+        JS_FreeCString(c, k);
+        JS_FreeValue(c, v);
+    }
+    JS_FreePropertyEnum(c, keys, count);
+    return JS_UNDEFINED;
+}
+static JSValue f_on(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t n = 0;
+    JS_ToInt32(c, &n, argv[0]);
+    lv_obj_t *o = n > 0 ? obj_of(n) : NULL;
+    if (!o || argc < 2 || !JS_IsFunction(c, argv[1])) return JS_UNDEFINED;
+    bool first = JS_IsUndefined(cbs[n]);
+    if (!first) JS_FreeValue(c, cbs[n]);
+    cbs[n] = JS_DupValue(c, argv[1]);
+    if (first) {
+        lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        static const lv_event_code_t codes[] = {LV_EVENT_SHORT_CLICKED, LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_VALUE_CHANGED};
+        for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) lv_obj_add_event_cb(o, on_touch, codes[i], (void *)(intptr_t)n);
+    }
+    return JS_UNDEFINED;
+}
+static JSValue f_del(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t n = 0;
+    JS_ToInt32(c, &n, argv[0]);
+    if (n > 0 && n < MAX_OBJ && objs[n]) lv_obj_delete(objs[n]);
+    return JS_UNDEFINED;
+}
+static JSValue f_clear(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    lv_obj_clean(lv_layer_top());
+    lv_obj_clean(lv_screen_active());
+    return JS_UNDEFINED;
+}
+static JSValue f_send(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *s = JS_ToCString(c, argv[0]);
+    if (s) { net_ha_send(s); JS_FreeCString(c, s); }
+    return JS_UNDEFINED;
+}
+static JSValue f_log(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *s = JS_ToCString(c, argv[0]);
+    if (s) { net_tell_later(s); JS_FreeCString(c, s); }
+    return JS_UNDEFINED;
+}
+static JSValue f_now(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) { return JS_NewFloat64(c, (double)(esp_timer_get_time() / 1000)); }
+static JSValue f_timer(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t ms = 0; int k = 0;
+    if (argc < 2 || !JS_IsFunction(c, argv[0])) return JS_NewInt32(c, -1);
+    JS_ToInt32(c, &ms, argv[1]);
+    while (k < MAX_TIMER && timers[k].used) k++;
+    if (k == MAX_TIMER) return JS_NewInt32(c, -1);
+    timers[k] = (tm_t){.fn = JS_DupValue(c, argv[0]), .due = esp_timer_get_time() + (int64_t)ms * 1000, .period = argc > 2 && JS_ToBool(c, argv[2]) > 0 ? (ms < 10 ? 10 : ms) : 0, .used = true};
+    return JS_NewInt32(c, k);
+}
+static JSValue f_cancel(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    int32_t k = -1;
+    JS_ToInt32(c, &k, argv[0]);
+    if (k >= 0 && k < MAX_TIMER && timers[k].used) { JS_FreeValue(c, timers[k].fn); timers[k].used = false; }
+    return JS_UNDEFINED;
+}
+
+/* ---------- running it ---------- */
+static void complain(const char *where)
+{
+    JSValue ex = JS_GetException(ctx);
+    const char *s = JS_ToCString(ctx, ex);
+    char msg[300];
+    snprintf(msg, sizeof msg, "script error in %s: %s", where, s ? s : "?");
+    net_tell_later(msg);
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, ex);
+}
+static void settle(void) { JSContext *c2; while (JS_ExecutePendingJob(rt, &c2) > 0) {} }
+static void call_p(const char *name, const char *text)
+{
+    JSValue g = JS_GetGlobalObject(ctx), p = JS_GetPropertyStr(ctx, g, "P"), fn = JS_GetPropertyStr(ctx, p, name);
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue arg = JS_NewString(ctx, text), r = JS_Call(ctx, fn, p, 1, &arg);
+        if (JS_IsException(r)) complain(name);
+        JS_FreeValue(ctx, r); JS_FreeValue(ctx, arg);
+    }
+    JS_FreeValue(ctx, fn); JS_FreeValue(ctx, p); JS_FreeValue(ctx, g);
+    settle();
+}
+static void stop_script(void)
+{
+    if (!ctx) return;
+    active = false;
+    lv_obj_clean(lv_layer_top());
+    lv_obj_clean(lv_screen_active());
+    for (int k = 0; k < MAX_TIMER; k++) if (timers[k].used) { JS_FreeValue(ctx, timers[k].fn); timers[k].used = false; }
+    for (int n = 0; n < MAX_OBJ; n++) if (!JS_IsUndefined(cbs[n])) { JS_FreeValue(ctx, cbs[n]); cbs[n] = JS_UNDEFINED; }
+    JS_FreeContext(ctx); JS_FreeRuntime(rt);
+    ctx = NULL; rt = NULL;
+}
+static void start_script(const char *src)
+{
+    static const JSMallocFunctions mf = {m_calloc, m_malloc, m_free, m_realloc, m_size};
+    static const JSCFunctionListEntry fns[] = {
+        JS_CFUNC_DEF("make", 2, f_make), JS_CFUNC_DEF("set", 2, f_set), JS_CFUNC_DEF("on", 2, f_on), JS_CFUNC_DEF("del", 1, f_del), JS_CFUNC_DEF("clear", 0, f_clear),
+        JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
+    rt = JS_NewRuntime2(&mf, NULL);
+    JS_SetMaxStackSize(rt, 40 * 1024);
+    ctx = JS_NewContext(rt);
+    JSValue g = JS_GetGlobalObject(ctx), p = JS_NewObject(ctx);
+    JS_SetPropertyFunctionList(ctx, p, fns, sizeof fns / sizeof fns[0]);
+    JS_SetPropertyStr(ctx, p, "w", JS_NewInt32(ctx, scr_w));
+    JS_SetPropertyStr(ctx, p, "h", JS_NewInt32(ctx, scr_h));
+    JS_SetPropertyStr(ctx, p, "firmware", JS_NewString(ctx, FW_VERSION));
+    JS_SetPropertyStr(ctx, g, "P", p);
+    JS_FreeValue(ctx, g);
+    JSValue r = JS_Eval(ctx, src, strlen(src), "engine.js", JS_EVAL_TYPE_GLOBAL);
+    bool ok = !JS_IsException(r);
+    if (!ok) complain("engine.js");
+    JS_FreeValue(ctx, r);
+    settle();
+    if (!ok) { stop_script(); return; }
+    active = true;
+    if (last_design) call_p("ondesign", last_design);
+}
+static void run(void *arg)
+{
+    ev_t e;
+    for (;;) {
+        int64_t now = esp_timer_get_time(), next = now + 1000000;
+        for (int k = 0; k < MAX_TIMER; k++) if (timers[k].used && timers[k].due < next) next = timers[k].due;
+        bool got = xQueueReceive(line, &e, pdMS_TO_TICKS(next > now ? (next - now) / 1000 + 1 : 0)) == pdTRUE;
+        if (esp_lv_adapter_lock(-1) != ESP_OK) { if (got) heap_caps_free(e.text); continue; }
+        if (got && e.type == EV_SCRIPT) { stop_script(); if (e.text) start_script(e.text); }
+        else if (got && e.type == EV_DESIGN) { heap_caps_free(last_design); last_design = e.text; e.text = NULL; if (ctx) call_p("ondesign", last_design); }
+        else if (got && e.type == EV_HA && ctx) call_p("onha", e.text);
+        else if (got && e.type == EV_TOUCH && ctx && e.n > 0 && e.n < MAX_OBJ && !JS_IsUndefined(cbs[e.n])) {
+            JSValue args[4] = {JS_NewString(ctx, e.what), JS_NewInt32(ctx, e.x), JS_NewInt32(ctx, e.y), JS_NewInt32(ctx, e.value)};
+            JSValue fn = JS_DupValue(ctx, cbs[e.n]), r = JS_Call(ctx, fn, JS_UNDEFINED, 4, args);
+            if (JS_IsException(r)) complain("touch");
+            JS_FreeValue(ctx, r); JS_FreeValue(ctx, fn);
+            for (int i = 0; i < 4; i++) JS_FreeValue(ctx, args[i]);
+            settle();
+        }
+        if (got) heap_caps_free(e.text);
+        now = esp_timer_get_time();
+        for (int k = 0; ctx && k < MAX_TIMER; k++) if (timers[k].used && timers[k].due <= now) {
+            JSValue fn = JS_DupValue(ctx, timers[k].fn);
+            if (timers[k].period) timers[k].due = now + (int64_t)timers[k].period * 1000; else { JS_FreeValue(ctx, timers[k].fn); timers[k].used = false; }
+            JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+            if (JS_IsException(r)) complain("timer");
+            JS_FreeValue(ctx, r); JS_FreeValue(ctx, fn);
+            settle();
+        }
+        esp_lv_adapter_unlock();
+    }
+}
+void js_start(void)
+{
+    objs = heap_caps_calloc(MAX_OBJ, sizeof *objs, BIG);
+    cbs = heap_caps_malloc(MAX_OBJ * sizeof *cbs, BIG);
+    for (int n = 0; n < MAX_OBJ; n++) cbs[n] = JS_UNDEFINED;
+    line = xQueueCreate(64, sizeof(ev_t));
+    /* the script's own stack is deep; it goes in the large memory too */
+    xTaskCreatePinnedToCoreWithCaps(run, "js", 64 * 1024, NULL, 3, NULL, tskNO_AFFINITY, BIG);
+}

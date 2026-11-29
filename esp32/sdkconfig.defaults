@@ -55,3 +55,6 @@ CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
 # a new firmware comes from the Workshop on the home network (plain HTTP); a firmware that does not come up is given up
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# the colour bar of a light runs through the whole rainbow
+CONFIG_LV_GRADIENT_MAX_STOPS=8

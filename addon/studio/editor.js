@@ -578,7 +578,11 @@ function pageFields() {
       }, 'stop')) : null,
     // For the whole panel: locks, garage doors and alarms ask for their code, or yes or no, before they act.
     h('h2', null, 'Panel'),
-    row('Lock confirmation', h('input', {type: 'checkbox', checked: d.guard !== false, 'aria-label': 'Lock confirmation', onchange: ev => { change(() => { if (ev.target.checked) delete d.guard; else d.guard = false; }, {inspect: true}); settle(); }}))];
+    row('Lock confirmation', h('input', {type: 'checkbox', checked: d.guard !== false, 'aria-label': 'Lock confirmation', onchange: ev => { change(() => { if (ev.target.checked) delete d.guard; else d.guard = false; }, {inspect: true}); settle(); }})),
+    // How the panel is mounted. A device that cannot turn its own picture (a screen on a microcontroller) turns it to this.
+    row('Orientation', h('select', {'aria-label': 'Orientation', onchange: ev => { change(() => { if (ev.target.value) d.orientation = ev.target.value; else delete d.orientation; }, {inspect: true}); settle(); }},
+      h('option', {value: ''}, 'Landscape'), h('option', {value: 'portrait', selected: d.orientation === 'portrait'}, 'Portrait'))),
+    row('Inverted', h('input', {type: 'checkbox', checked: d.flip === true, 'aria-label': 'Inverted', onchange: ev => { change(() => { if (ev.target.checked) d.flip = true; else delete d.flip; }, {inspect: true}); settle(); }}))];
 }
 
 // ---------- keyboard ----------

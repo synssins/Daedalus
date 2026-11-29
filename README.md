@@ -157,6 +157,14 @@ Later firmware is fetched over the network. The Workshop serves one firmware fil
 the file when its build differs and returns to the previous firmware when the new one does not reach the Workshop
 within three minutes. A firmware file is uploaded with `PUT /admin/api/firmware/waveshare-s3-7b`.
 
+The firmware contains a JavaScript runtime (quickjs-ng). An engine script (`web/mcu.js`) can be served by the
+Workshop and is then run by the panel in place of the built-in engine, so tiles and popups change without new
+firmware. The script is in development and is served only when uploaded with `PUT /admin/api/script`;
+`DELETE /admin/api/script` returns panels to the built-in engine. Script test: `node tests/mcu-test.js`.
+
+The panel's orientation is a property of the design: **Orientation** and **Inverted** in the editor's Dashboard
+tab. The firmware turns display and touch to match.
+
 ## Usage
 
 1. Open Daedalus Panel on a tablet on the same network as Home Assistant. The tablet is listed under **Tablets**

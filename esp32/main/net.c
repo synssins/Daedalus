@@ -29,6 +29,7 @@ static const char *TAG = "net";
 #define NEW_DESIGN BIT3
 #define REFUSED BIT4
 #define NEW_FIRMWARE BIT5
+#define NEW_SCRIPT BIT6
 #define BOARD "waveshare-s3-7b"   /* the name the Workshop keeps this board's firmware under */
 
 static EventGroupHandle_t flags;
@@ -37,6 +38,9 @@ static int port;
 static esp_websocket_client_handle_t ha_ws, ev_ws;
 static cJSON *design_doc;   /* the whole answer of /api/design; the drawn design points into it */
 static int next_id = 10;
+volatile int64_t ui_beat;
+static volatile int64_t net_beat;
+#define ALIVE() (net_beat = esp_timer_get_time())   /* this task still runs; see watch() */
 static volatile bool joining;   /* a lost connection is taken up again, except while the networks are being listed */
 
 /* ---------- entities ---------- */
@@ -109,7 +113,7 @@ static void ask_wifi(void)
     }
     xEventGroupClearBits(flags, CHOSEN);
     ui_wifi_setup(list, count);
-    xEventGroupWaitBits(flags, CHOSEN, pdTRUE, pdFALSE, portMAX_DELAY);
+    while (!(xEventGroupWaitBits(flags, CHOSEN, pdTRUE, pdFALSE, pdMS_TO_TICKS(2000)) & CHOSEN)) ALIVE();
 }
 static bool join(void)
 {
@@ -179,7 +183,7 @@ static bool hello(char *name, size_t cap)
 {
     char body[240], *out;
     snprintf(body, sizeof body, "{\"id\":\"%s\",\"name\":\"ESP32 Panel %s\",\"model\":\"Waveshare ESP32-S3-Touch-LCD-7B\",\"width\":%d,\"height\":%d,\"scale\":1}",
-             dev_id, dev_id + strlen(dev_id) - 4, SCREEN_W, SCREEN_H);
+             dev_id, dev_id + strlen(dev_id) - 4, PANEL_W, PANEL_H);
     bool ok = false;
     if (http_json("/api/hello", body, &out) == 200 && out) {
         cJSON *j = cJSON_Parse(out), *k = cJSON_GetObjectItem(j, "key"), *n = cJSON_GetObjectItem(j, "name");
@@ -192,11 +196,47 @@ static bool hello(char *name, size_t cap)
 }
 
 /* ---------- Home Assistant, through the relay ---------- */
+/* Nothing is sent from the task that asks: a touch comes from the screen's task, and the screen must never wait
+ * for the network. What is to be sent is put in a line; one task of its own sends it. */
+static QueueHandle_t outbox;
 static void ws_send(cJSON *j)
 {
     char *s = cJSON_PrintUnformatted(j);
-    if (ha_ws && esp_websocket_client_is_connected(ha_ws)) esp_websocket_client_send_text(ha_ws, s, strlen(s), pdMS_TO_TICKS(3000));
-    cJSON_free(s); cJSON_Delete(j);
+    cJSON_Delete(j);
+    if (s && xQueueSend(outbox, &s, 0) != pdTRUE) cJSON_free(s);
+}
+/* From the script: a message for Home Assistant, or a line for the Workshop's log. Both go in the same line. */
+static void put(const char *text, bool log)
+{
+    size_t n = strlen(text);
+    char *s = cJSON_malloc(n + 2);
+    if (!s) return;
+    if (log) s[0] = 1;
+    memcpy(s + (log ? 1 : 0), text, n + 1);
+    if (xQueueSend(outbox, &s, 0) != pdTRUE) cJSON_free(s);
+}
+void net_ha_send(const char *text) { put(text, false); }
+void net_tell_later(const char *text) { put(text, true); }
+static void sender(void *arg)
+{
+    char *s;
+    for (;;) {
+        if (xQueueReceive(outbox, &s, portMAX_DELAY) != pdTRUE) continue;
+        esp_websocket_client_handle_t c = ha_ws;
+        if (s[0] == 1) tell(s + 1);   /* a line for the Workshop's log, from the script */
+        else if (c && esp_websocket_client_is_connected(c)) esp_websocket_client_send_text(c, s, strlen(s), pdMS_TO_TICKS(5000));
+        cJSON_free(s);
+    }
+}
+/* A panel on a wall has nobody to restart it. The screen's task and this one each say regularly that they still
+ * run; when either falls silent, the panel starts again by itself. */
+static void watch(void *arg)
+{
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        int64_t now = esp_timer_get_time();
+        if (now - ui_beat > 45LL * 1000000 || now - net_beat > 600LL * 1000000) esp_restart();
+    }
 }
 void ha_call(const char *domain, const char *service, const char *entity, cJSON *data)
 {
@@ -248,6 +288,21 @@ static void take(const char *id, cJSON *s, cJSON *a, cJSON *gone, bool whole)
     }
     ui_entity_changed(id);
 }
+/* A group of lights names its members. They are asked for too, so the group's popup can show each one. */
+static void ask_members(void)
+{
+    cJSON *list = cJSON_CreateArray(), *m;
+    int n = ent_n;
+    for (int i = 0; i < n; i++) cJSON_ArrayForEach(m, cJSON_GetObjectItem(ents[i].attrs, "entity_id"))
+        if (cJSON_IsString(m) && strchr(m->valuestring, '.') && !ent_find(m->valuestring) && ent_get(m->valuestring)) cJSON_AddItemToArray(list, cJSON_CreateString(m->valuestring));
+    if (!cJSON_GetArraySize(list)) { cJSON_Delete(list); return; }
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddNumberToObject(j, "id", 3);
+    cJSON_AddStringToObject(j, "type", "subscribe_entities");
+    cJSON_AddItemToObject(j, "entity_ids", list);
+    ws_send(j);
+}
+static bool scripted;   /* an engine script was pulled and draws the panel; without one, the built-in engine does */
 static void on_ha_message(const char *text)
 {
     cJSON *m = cJSON_Parse(text), *x;
@@ -258,15 +313,17 @@ static void on_ha_message(const char *text)
         cJSON_AddStringToObject(j, "type", "auth"); cJSON_AddStringToObject(j, "access_token", key);
         ws_send(j);
     } else if (!strcmp(type, "auth_invalid")) xEventGroupSetBits(flags, REFUSED);
+    else if (scripted) js_ha(text);   /* everything after signing in is the engine's business */
     else if (!strcmp(type, "auth_ok")) subscribe();
     else if (!strcmp(type, "event")) {
         cJSON *ev = cJSON_GetObjectItem(m, "event");
         int id = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(m, "id"));
         if (id == 2) { const char *r = cJSON_GetStringValue(cJSON_GetObjectItem(ev, "result")); if (r) ui_clock(r); }
-        if (id == 1) {
+        if (id == 1 || id == 3) {
             cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "a")) take(x->string, cJSON_GetObjectItem(x, "s"), cJSON_GetObjectItem(x, "a"), NULL, true);
             cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "c")) { cJSON *plus = cJSON_GetObjectItem(x, "+"), *minus = cJSON_GetObjectItem(x, "-");
                 take(x->string, cJSON_GetObjectItem(plus, "s"), cJSON_GetObjectItem(plus, "a"), cJSON_GetObjectItem(minus, "a"), false); }
+            if (id == 1) ask_members();
             cJSON_ArrayForEach(x, cJSON_GetObjectItem(ev, "r")) if (cJSON_IsString(x)) { ent_t *e = ent_find(x->valuestring); if (e) { strcpy(e->state, "unavailable"); ui_entity_changed(e->id); } }
         }
     }
@@ -280,7 +337,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_websocket_event_data_t *d = data;
     if (id != WEBSOCKET_EVENT_DATA || (d->op_code != 1 && d->op_code != 0) || d->payload_len <= 0) return;
     if (which == 1) {   /* the Workshop: the design changed, or another firmware waits */
-        if (d->payload_offset == 0) xEventGroupSetBits(flags, memmem(d->data_ptr, d->data_len, "firmware", 8) ? NEW_FIRMWARE : NEW_DESIGN);
+        if (d->payload_offset == 0) xEventGroupSetBits(flags, memmem(d->data_ptr, d->data_len, "firmware", 8) ? NEW_FIRMWARE : memmem(d->data_ptr, d->data_len, "script", 6) ? NEW_SCRIPT : NEW_DESIGN);
         return;
     }
     if ((size_t)d->payload_len + 1 > cap[which]) { heap_caps_free(buf[which]); cap[which] = d->payload_len + 1; buf[which] = heap_caps_malloc(cap[which], BIG); }
@@ -310,6 +367,22 @@ static void my_build(char *out)   /* which build runs: the start of its own fing
     const esp_app_desc_t *d = esp_app_get_description();
     for (int i = 0; i < 8; i++) sprintf(out + 2 * i, "%02x", d->app_elf_sha256[i]);
 }
+/* The engine itself: a script the Workshop serves. It is asked for at the start and when the Workshop says it
+ * changed. With none on offer, the engine built into this firmware draws the panel. */
+static void load_script(void)
+{
+    static char have[20];
+    char path[60], *out;
+    snprintf(path, sizeof path, "/api/script?have=%s", have);
+    int status = http_json(path, NULL, &out);
+    if (status == 200 && out) {
+        cJSON *j = cJSON_Parse(out);
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(j, "text")), *v = cJSON_GetStringValue(cJSON_GetObjectItem(j, "version"));
+        if (text && v) { strlcpy(have, v, sizeof have); ui_status(""); scripted = true; js_load(text); }
+        cJSON_Delete(j);
+    } else if (status == 404 && scripted) { scripted = false; have[0] = 0; js_load(NULL); }
+    heap_caps_free(out);
+}
 /* 200 with a design to draw, 401 when the approval was withdrawn, anything else when the Workshop did not answer. */
 static int load_design(void)
 {
@@ -317,13 +390,26 @@ static int load_design(void)
     int status = http_json("/api/design", NULL, &out);
     if (status == 200 && out) {
         cJSON *doc = cJSON_Parse(out), *d = cJSON_GetObjectItem(doc, "design");
+        /* The design says how the panel hangs: upright or on its side, and whether upside down. The screen is set
+         * up once, at the start, so another turn is kept and the panel starts again in it. */
+        if (cJSON_IsObject(d)) {
+            const char *o = cJSON_GetStringValue(cJSON_GetObjectItem(d, "orientation"));
+            bool tall = o && !strcmp(o, "portrait"), flip = cJSON_IsTrue(cJSON_GetObjectItem(d, "flip"));
+            int want = tall ? (flip ? 270 : 90) : (flip ? 180 : 0);
+            nvs_handle_t h;
+            if (want != rot_now && nvs_open("daedalus", NVS_READWRITE, &h) == ESP_OK) {
+                nvs_set_i32(h, "rot", want); nvs_commit(h); nvs_close(h);
+                esp_restart();
+            }
+        }
         sockets(false);            /* nothing may read the old design while it is replaced */
-        ui_build(cJSON_IsObject(d) ? d : NULL);
+        if (scripted && cJSON_IsObject(d)) { char *t = cJSON_PrintUnformatted(d); if (t) { js_design(t); cJSON_free(t); } }
+        else ui_build(cJSON_IsObject(d) ? d : NULL);
         cJSON_Delete(design_doc); design_doc = doc;
         if (!cJSON_IsObject(d)) ui_status("No panel is assigned to this device in Daedalus Workshop");
         sockets(true);
         my_build(build);
-        snprintf(line, sizeof line, "engine esp32 %s build %s, drew %d buttons, %dx%d", FW_VERSION, build, ui_tile_count(), SCREEN_W, SCREEN_H);
+        snprintf(line, sizeof line, "engine esp32 %s build %s, drew %d buttons, %dx%d", FW_VERSION, build, ui_tile_count(), PANEL_W, PANEL_H);
         tell(line);
         /* a firmware that got this far works: it is kept. One that does not is given up for the one before it. */
         esp_ota_mark_app_valid_cancel_rollback();
@@ -355,7 +441,23 @@ static bool update_firmware(void)
     snprintf(url, sizeof url, "http://%s:%d/api/firmware/" BOARD "?have=%s", host, port, build);
     esp_http_client_config_t hc = {.url = url, .timeout_ms = 15000, .keep_alive_enable = true};
     esp_https_ota_config_t oc = {.http_config = &hc, .http_client_init_cb = ota_auth};
-    esp_err_t e = esp_https_ota(&oc);
+    /* Fetched piece by piece, so the screen can say how far it is, and so a fetch that stops moving is given up
+     * instead of waited for. */
+    esp_https_ota_handle_t ota = NULL;
+    esp_err_t e = esp_https_ota_begin(&oc, &ota);
+    int total = e == ESP_OK ? esp_https_ota_get_image_size(ota) : 0, shown = -1, last = 0;
+    int64_t moved = esp_timer_get_time();
+    while (e == ESP_OK) {
+        e = esp_https_ota_perform(ota);
+        if (e != ESP_ERR_HTTPS_OTA_IN_PROGRESS) break;
+        e = ESP_OK;
+        int got = esp_https_ota_get_image_len_read(ota), pct = total > 0 ? (int)((int64_t)got * 100 / total) : 0;
+        if (got != last) { last = got; moved = esp_timer_get_time(); ALIVE(); }
+        else if (esp_timer_get_time() - moved > 30LL * 1000000) { e = ESP_ERR_TIMEOUT; break; }
+        if (pct / 5 != shown) { shown = pct / 5; snprintf(line, sizeof line, "Updating\n%d%%", pct); ui_status(line); }
+    }
+    if (e == ESP_OK && !esp_https_ota_is_complete_data_received(ota)) e = ESP_ERR_INVALID_SIZE;
+    if (e == ESP_OK) e = esp_https_ota_finish(ota); else if (ota) esp_https_ota_abort(ota);
     if (e == ESP_OK) { tell("firmware fetched, restarting"); vTaskDelay(pdMS_TO_TICKS(300)); esp_restart(); }
     snprintf(line, sizeof line, "firmware update failed: %s", esp_err_to_name(e));
     tell(line);
@@ -373,6 +475,7 @@ static void run(void *arg)
     char name[48] = "", line[140];
     creds(false);
     for (;;) {
+        ALIVE();
         if (!ssid[0]) ask_wifi();
         if (join()) break;
         ssid[0] = 0;
@@ -381,20 +484,27 @@ static void run(void *arg)
     mdns_init();
     for (;;) {
         ui_status("Looking for Daedalus Workshop");
-        while (!find_workshop()) vTaskDelay(pdMS_TO_TICKS(2000));
+        while (!find_workshop()) { ALIVE(); vTaskDelay(pdMS_TO_TICKS(2000)); }
         key[0] = 0;
         while (!hello(name, sizeof name)) {
+            ALIVE();
             snprintf(line, sizeof line, "Waiting for approval in Daedalus Workshop\n%s", name[0] ? name : dev_id);
             ui_status(line);
             vTaskDelay(pdMS_TO_TICKS(4000));
         }
         xEventGroupClearBits(flags, NEW_DESIGN | REFUSED);
-        int status = load_design(), quiet = 0, since = 1800;   /* a firmware is looked for at the start, when told, and each hour */
+        load_script();
+        int status = load_design(), quiet = 0, offline = 0, since = 1800;
+   /* a firmware is looked for at the start, when told, and each hour */
         while (status != 401 && quiet < 30) {
             if (status == 200 && since++ >= 1800) { since = 0; if (update_firmware()) status = load_design(); }
-            EventBits_t b = xEventGroupWaitBits(flags, NEW_DESIGN | REFUSED | NEW_FIRMWARE, pdTRUE, pdFALSE, pdMS_TO_TICKS(2000));
+            EventBits_t b = xEventGroupWaitBits(flags, NEW_DESIGN | REFUSED | NEW_FIRMWARE | NEW_SCRIPT, pdTRUE, pdFALSE, pdMS_TO_TICKS(2000));
+            ALIVE();
+            /* the Workshop's line gone quiet for a while: the design is asked for again, which also finds a Workshop that moved */
+            if (ev_ws && !esp_websocket_client_is_connected(ev_ws)) { if (++offline > 30) { offline = 0; status = 0; } } else offline = 0;
             if (b & REFUSED) break;
             if (b & NEW_FIRMWARE) since = 1800;
+            if (b & NEW_SCRIPT) { load_script(); status = 0; }
             if (b & NEW_DESIGN || status != 200) status = load_design();
             quiet = status == 200 ? 0 : quiet + 1;   /* a Workshop gone for a minute is looked for again; its address may have changed */
         }
@@ -431,6 +541,11 @@ void net_start(void)
     static esp_timer_handle_t timer;
     const esp_timer_create_args_t ta = {.callback = give_up, .name = "give_up"};
     if (esp_timer_create(&ta, &timer) == ESP_OK) esp_timer_start_once(timer, 180ULL * 1000000);
+    outbox = xQueueCreate(32, sizeof(char *));
+    js_start();
+    xTaskCreate(sender, "send", 4096, NULL, 4, NULL);
+    ui_beat = net_beat = esp_timer_get_time();
+    xTaskCreate(watch, "watch", 3072, NULL, 6, NULL);
     if (radio_fault[0]) { ui_status(radio_fault); return; }
     xTaskCreate(run, "net", 8192, NULL, 4, NULL);
 }

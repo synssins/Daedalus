@@ -263,6 +263,42 @@ async def admin_firmware(request: web.Request):
     return web.json_response({"board": board, "build": build, "size": len(image)})
 
 
+# A panel without a browser cannot run the engine page, so it has an engine of its own: one script, served here and
+# run by the panel's firmware. It is pulled like the engine page is, so it changes without a new firmware. A script
+# put in through the Studio is served before the one that came with the add-on.
+# Until the script does everything the firmware's built-in engine does, only a script put in by hand is served;
+# the one that comes with the add-on (RENDERER / "mcu.js") joins this list when it is complete.
+SCRIPT_FILES = (DATA / "script" / "mcu.js",)
+
+
+async def tablet_script(request: web.Request):
+    if not tablet_for(request):
+        raise web.HTTPUnauthorized()
+    f = next((p for p in SCRIPT_FILES if p.is_file()), None)
+    if not f:
+        raise web.HTTPNotFound()
+    text = f.read_text(encoding="utf-8")
+    version = hashlib.sha1(text.encode()).hexdigest()[:12]
+    if request.query.get("have") == version:
+        return web.Response(status=204)
+    return web.json_response({"version": version, "text": text})
+
+
+async def admin_script(request: web.Request):
+    """Put an engine script in, or take the one put in away again; every panel is told to look."""
+    if request.method == "DELETE":
+        SCRIPT_FILES[0].unlink(missing_ok=True)
+    else:
+        text = (await request.read()).decode("utf-8")
+        SCRIPT_FILES[0].parent.mkdir(parents=True, exist_ok=True)
+        SCRIPT_FILES[0].write_text(text, encoding="utf-8")
+        log.info("engine script put in: %d bytes", len(text))
+    for socks in request.app["tablet_sockets"].values():
+        for ws in list(socks):
+            await ws.send_json({"type": "script"})
+    return web.json_response({})
+
+
 # ---------------------------------------------------------------- Home Assistant relay
 async def ha_socket(request: web.Request):
     """Speaks HA's websocket protocol to the tablet. The tablet authenticates with its tablet key;
@@ -765,6 +801,9 @@ def build_app() -> web.Application:
     r.add_get("/api/scenes", tablet_scenes)
     r.add_get("/api/firmware/{board}", tablet_firmware)
     r.add_put("/admin/api/firmware/{board}", admin_firmware)
+    r.add_get("/api/script", tablet_script)
+    r.add_put("/admin/api/script", admin_script)
+    r.add_delete("/admin/api/script", admin_script)
     for p in ("/api/camera_proxy/{t:.*}", "/api/camera_proxy_stream/{t:.*}", "/api/hls/{t:.*}", "/api/tts_proxy/{t:.*}", "/api/media_player_proxy/{t:.*}", "/api/brands/{t:.*}"):
         r.add_get(p, ha_media)
     r.add_get("/api/{t:.*}", ha_signed)  # last of the /api paths: whatever else Home Assistant has signed a link for

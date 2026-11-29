@@ -12,3 +12,5 @@ dependencies:
     version: "^1.4"
   espressif/esp_websocket_client:
     version: "^1.2"
+  espressif/quickjs-ng:
+    version: "*"
