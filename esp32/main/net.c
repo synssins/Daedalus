@@ -196,7 +196,7 @@ static int hello(char *name, size_t cap)
 {
     char body[240], *out;
     snprintf(body, sizeof body, "{\"id\":\"%s\",\"name\":\"ESP32 Panel %s\",\"model\":\"Waveshare ESP32-S3-Touch-LCD-7B\",\"width\":%d,\"height\":%d,\"scale\":1}",
-             dev_id, dev_id + strlen(dev_id) - 4, PANEL_W, PANEL_H);
+             dev_id, dev_id + strlen(dev_id) - 4, scr_w, scr_h);   /* the picture as it is turned, so the Workshop lays the panel out for it */
     int ok = -1;
     if (http_json("/api/hello", body, &out) == 200 && out) {
         cJSON *j = cJSON_Parse(out), *k = cJSON_GetObjectItem(j, "key"), *n = cJSON_GetObjectItem(j, "name");

@@ -706,7 +706,8 @@ function build() {
       if (clock) {
         // the tablet's own sizes: the time three and a half times the tile's unit, the date about three quarters of it,
         // half a line under the time; both in the middle of the tile's height. Neither is cut short.
-        var tpx = u * 3.5, dpx = u * .78, th2 = Math.round(tpx * (S.ttf ? .95 : 1.2)), gapd = Math.round(dpx * .5), dh = lineH(dpx), side = Math.floor(u * .4);
+        // On a narrow tile the time is made as small as it takes to show all of "12:00".
+        var side = Math.floor(u * .4), tpx = Math.min(u * 3.5, (w - 2 * side) / 2.9), dpx = u * .78, th2 = Math.round(tpx * (S.ttf ? .95 : 1.2)), gapd = Math.round(dpx * .5), dh = lineH(dpx);
         var topc = Math.max(0, Math.floor((h - th2 - gapd - dh) / 2));
         rec.n = P.make('label', box); rec.l = P.make('label', box);
         P.set(rec.n, {x: side, y: topc, w: w - 2 * side, h: th2 + 4, font: Math.floor(tpx), dots: false});
@@ -752,5 +753,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h + ', type from ' + (S.ttf ? fn : 'the built-in font'));
 }
-var VERSION = '0.17';
+var VERSION = '0.18';
 P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

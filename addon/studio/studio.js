@@ -251,7 +251,8 @@ function screens() {
   return out;
 }
 const screenPick = (cur, set) => h('select', {'aria-label': 'Device', title: 'Device to fit', onchange: ev => { const [w, hh] = ev.target.value.split('x').map(Number); set({w, h: hh}); }},
-  ...screens().map(s => h('option', {value: s.w + 'x' + s.h, selected: s.w === cur.w && s.h === cur.h}, `${s.name} (${s.w} × ${s.h})`)));
+  ...screens().map((s, i, all) => h('option', {value: s.w + 'x' + s.h, selected: s.w === cur.w && s.h === cur.h || !all.some(x => x.w === cur.w && x.h === cur.h) && s.w === cur.h && s.h === cur.w},   // a turned sheet still names its device
+`${s.name} (${s.w} × ${s.h})`)));
 function viewPanel() {
   const d = A.state.designs.find(x => x.id === A.panel);
   if (!d) return go('gallery');

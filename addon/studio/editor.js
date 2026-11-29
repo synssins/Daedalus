@@ -57,7 +57,7 @@ async function openDesign(id, at) {
     const t = A.state.tablets.find(x => x.design === id && x.width) || A.state.tablets.find(x => x.width);
     A.th = null;
     A.ed = {id, name: rec.name, design: rec.design, page: rec.design.start || rec.design.pages[0].id, sel: -1, dirty: false, hist: [], redo: [],
-      screen: t ? {w: t.width, h: t.height} : {w: 1024, h: 768}, tab: 'tile', use: false, open: false, openDev: null};
+      screen: upright(t ? {w: t.width, h: t.height} : {w: 1024, h: 768}, rec.design), tab: 'tile', use: false, open: false, openDev: null};
     if (at && A.ed.design.pages.some(p => p.id === at.page)) A.ed.page = at.page;
     if (at && at.tile >= 0 && at.tile < page().tiles.length) A.ed.sel = at.tile;
     A.view = 'editor'; rail(); viewEditor(); history.replaceState(null, '', '#editor=' + id);  // a refresh comes back to the same panel
@@ -123,7 +123,7 @@ function viewEditor(keepFrame) {
   const bar = h('div', {class: 'bar'},
     h('input', {type: 'text', class: 'name', value: e.name, 'aria-label': 'Panel name', oninput: ev => { e.name = ev.target.value; e.dirty = true; saveLabel(); }}),
     h('span', {class: 'sep'}), tabs, addPage, h('span', {class: 'sep'}),
-    screenPick(e.screen, s => { e.screen = s; viewEditor(); }),
+    screenPick(e.screen, s => { e.screen = upright(s, e.design); viewEditor(); }),
     btn(e.use ? 'Back to editing' : 'Preview', null, () => { e.use = !e.use; viewEditor(true); }, e.use ? 'on' : ''),
     Object.assign(btn('Grid', null, () => { localStorage.setItem('hp:nogrid', gridOff() ? '' : '1'); viewEditor(true); }), {ariaPressed: String(!gridOff())}),
     btn('Screenshot', null, () => snap($('.stage iframe'), fileName(e.name + ' ' + (page().name || page().id)))),
@@ -157,6 +157,10 @@ function viewEditor(keepFrame) {
   saveLabel(); fit(); inspector();
 }
 
+/** The sheet stands as the panel hangs: a screen the other way round is turned. */
+const turned = (s, tall) => (s.h > s.w) === tall ? s : {w: s.h, h: s.w};
+/** A panel set to Portrait gets an upright sheet on any screen; one that is not keeps the screen as the device has it. */
+const upright = (s, d) => d.orientation === 'portrait' ? turned(s, true) : s;
 const gridOff = () => { try { return !!localStorage.getItem('hp:nogrid'); } catch (e) { return false; } };
 
 /** Scale the sheet to the space available and draw the cell rulers. */
@@ -580,7 +584,7 @@ function pageFields() {
     h('h2', null, 'Panel'),
     row('Lock confirmation', h('input', {type: 'checkbox', checked: d.guard !== false, 'aria-label': 'Lock confirmation', onchange: ev => { change(() => { if (ev.target.checked) delete d.guard; else d.guard = false; }, {inspect: true}); settle(); }})),
     // How the panel is mounted. A device that cannot turn its own picture (a screen on a microcontroller) turns it to this.
-    row('Orientation', h('select', {'aria-label': 'Orientation', onchange: ev => { change(() => { if (ev.target.value) d.orientation = ev.target.value; else delete d.orientation; }, {inspect: true}); settle(); }},
+    row('Orientation', h('select', {'aria-label': 'Orientation', onchange: ev => { change(() => { if (ev.target.value) d.orientation = ev.target.value; else delete d.orientation; }, {inspect: true}); ed().screen = turned(ed().screen, d.orientation === 'portrait'); fit(); viewEditor(true); settle(); }},
       h('option', {value: ''}, 'Landscape'), h('option', {value: 'portrait', selected: d.orientation === 'portrait'}, 'Portrait'))),
     row('Inverted', h('input', {type: 'checkbox', checked: d.flip === true, 'aria-label': 'Inverted', onchange: ev => { change(() => { if (ev.target.checked) d.flip = true; else delete d.flip; }, {inspect: true}); settle(); }}))];
 }

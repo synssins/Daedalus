@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include "cJSON.h"
 
-#define FW_VERSION "0.9.2"
+#define FW_VERSION "0.9.3"
 #define PANEL_W 1024   /* the glass as it is built; the picture may be turned on it */
 #define PANEL_H 600
 extern int scr_w, scr_h;   /* the picture as it is drawn now */
