@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ import re
 import socket
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, WSMsgType, web
 
@@ -403,6 +405,73 @@ async def ha_signed(request: web.Request):
         async for chunk in up.content.iter_chunked(64 * 1024):
             await resp.write(chunk)
         return resp
+
+
+PICTURES = DATA / "pictures"
+PICTURES_MOST = 200 * 1024 * 1024
+# never fetched for a panel: this machine itself and the Supervisor's own network
+NOT_FETCHED = re.compile(r"^(supervisor|hassio|localhost|127\.|172\.30\.3[23]\.|\[?::1)", re.I)
+
+
+def shrink(raw: bytes, w: int, h: int) -> bytes:
+    """A picture cut to w by h around its middle, as a plain JPEG: the one kind every panel reads."""
+    from PIL import Image, ImageOps
+
+    im = Image.open(io.BytesIO(raw))
+    im.draft("RGB", (w, h))
+    if im.mode not in ("RGB", "L"):  # a sign with nothing behind it is laid on the dark of a popup
+        im = im.convert("RGBA")
+        back = Image.new("RGBA", im.size, (32, 32, 32, 255))
+        back.alpha_composite(im)
+        im = back
+    out = io.BytesIO()
+    ImageOps.fit(im.convert("RGB"), (w, h), Image.LANCZOS).save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+async def picture(request: web.Request):
+    """A picture at the size a panel shows it: /api/picture?w=132&h=132&src=<address, or a path of Home
+    Assistant's>. A small panel cannot take a cover of half a megabyte for every square of a list, and reads JPEG
+    only. The Workshop fetches the picture once, makes it small and keeps it. Asked for with the panel's key."""
+    if not tablet_for(request):
+        raise web.HTTPUnauthorized()
+    src = request.query.get("src", "")
+    try:
+        w, h = (min(1024, max(16, int(request.query[k]))) for k in ("w", "h"))
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest()
+    kept = PICTURES / (hashlib.sha1(f"{w}x{h} {src}".encode()).hexdigest() + ".jpg")
+    if not kept.is_file():
+        if src.startswith("/api/"):
+            url, headers = HA_HTTP + src[4:], {"Authorization": f"Bearer {HA_TOKEN}"}
+        elif re.match(r"https?://", src) and not NOT_FETCHED.match(urlsplit(src).netloc.rpartition("@")[2]):
+            url, headers = src, {}
+        else:
+            raise web.HTTPBadRequest()
+        try:
+            async with request.app["http"].get(url, headers=headers, timeout=15) as up:
+                if up.status != 200 or (up.content_length or 0) > 16 * 1024 * 1024:
+                    raise web.HTTPNotFound()
+                raw = await up.read()
+            small = await asyncio.get_running_loop().run_in_executor(None, shrink, raw, w, h)
+        except web.HTTPException:
+            raise
+        except Exception as e:  # not reachable, or not a picture; the type only: aiohttp's errors carry the headers
+            log.info("picture not made: %s", type(e).__name__)
+            raise web.HTTPNotFound()
+        PICTURES.mkdir(parents=True, exist_ok=True)
+        tmp = kept.with_suffix(".new")
+        tmp.write_bytes(small)
+        tmp.replace(kept)
+        request.app["pictures_made"] = made = request.app.get("pictures_made", 0) + 1
+        if made % 200 == 1:  # the oldest go when the folder is full
+            files = sorted(PICTURES.glob("*.jpg"), key=lambda f: f.stat().st_mtime, reverse=True)
+            total = 0
+            for f in files:
+                total += f.stat().st_size
+                if total > PICTURES_MOST:
+                    f.unlink(missing_ok=True)
+    return web.FileResponse(kept, headers={"Cache-Control": "max-age=86400"})
 
 
 async def ha_call(app: web.Application, msgs: list[dict]) -> list:
@@ -814,6 +883,7 @@ def build_app() -> web.Application:
     r.add_delete("/admin/api/script", admin_script)
     for p in ("/api/camera_proxy/{t:.*}", "/api/camera_proxy_stream/{t:.*}", "/api/hls/{t:.*}", "/api/tts_proxy/{t:.*}", "/api/media_player_proxy/{t:.*}", "/api/brands/{t:.*}"):
         r.add_get(p, ha_media)
+    r.add_get("/api/picture", picture)
     r.add_get("/api/{t:.*}", ha_signed)  # last of the /api paths: whatever else Home Assistant has signed a link for
     r.add_route("OPTIONS", "/api/{t:.*}", lambda request: web.Response())
 

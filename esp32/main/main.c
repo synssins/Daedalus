@@ -4,6 +4,7 @@
 #include "esp_lv_adapter.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "io_extension.h"
 #include "rgb_lcd_port.h"
 #include "app.h"
 
@@ -32,6 +33,8 @@ void app_main(void)
     esp_lcd_touch_handle_t touch = NULL;
     ESP_ERROR_CHECK(waveshare_esp32_s3_rgb_lcd_init(ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB, rotation, &panel, &touch));
     wavesahre_rgb_lcd_bl_on();
+    IO_EXTENSION_Output(IO_EXTENSION_IO_4, 1);   /* the card's fourth line held high: the card is spoken to the SD way */
+    card_start();
 
     esp_lv_adapter_config_t cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     cfg.task_stack_size = 16 * 1024;

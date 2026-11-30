@@ -155,6 +155,8 @@ bool net_get(const char *src, uint8_t **out, size_t *len)
     esp_http_client_config_t c = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size_tx = 2048};
     esp_http_client_handle_t h = esp_http_client_init(&c);
     bool ok = false;
+    char auth[100];
+    if (h && !whole && key[0]) { snprintf(auth, sizeof auth, "Bearer %s", key); esp_http_client_set_header(h, "Authorization", auth); }   /* the Workshop makes pictures to size only for its own panels */
     *out = NULL; *len = 0;
     if (h && esp_http_client_open(h, 0) == ESP_OK) {
         int64_t total = esp_http_client_fetch_headers(h);
@@ -357,7 +359,7 @@ static void from_flash(void)
 /* 200 with a design to draw, 401 when the approval was withdrawn, anything else when the Workshop did not answer. */
 static int load_design(void)
 {
-    char *out, line[180], build[17];
+    char *out, line[240], build[17];
     int status = http_json("/api/design", NULL, &out);
     if (status == 200 && out) {
         cJSON *doc = cJSON_Parse(out), *d = cJSON_GetObjectItem(doc, "design");
@@ -385,7 +387,7 @@ static int load_design(void)
         cJSON_Delete(doc);
         sockets(true);
         my_build(build);
-        snprintf(line, sizeof line, "firmware %s build %s, %dx%d, start reason %d, flash %s, up %d s, network at %d s, Workshop at %d s", FW_VERSION, build, PANEL_W, PANEL_H, (int)esp_reset_reason(), kept ? "drew the panel" : cache_ready() ? "open" : "not open", (int)(esp_timer_get_time() / 1000000), t_wifi, t_found);
+        snprintf(line, sizeof line, "firmware %s build %s, %dx%d, start reason %d, flash %s, up %d s, network at %d s, Workshop at %d s, card %s", FW_VERSION, build, PANEL_W, PANEL_H, (int)esp_reset_reason(), kept ? "drew the panel" : cache_ready() ? "open" : "not open", (int)(esp_timer_get_time() / 1000000), t_wifi, t_found, card_state());
         tell(line);
         { static bool told; char crash[220]; if (!told) { told = true; crash_line(crash, sizeof crash); if (crash[0]) tell(crash); } }
         /* a firmware that got this far works: it is kept. One that does not is given up for the one before it. */

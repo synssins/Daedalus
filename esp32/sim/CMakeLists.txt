@@ -9,7 +9,7 @@ if(NOT IDF_JSON)
   set(IDF_JSON $ENV{IDF_PATH}/components/json/cJSON)
 endif()
 file(GLOB_RECURSE LV_SRC ${LV}/src/*.c)
-add_executable(daedalus_sim main.c net.c compat.c ../main/js.c ../main/pic.c ${IDF_JSON}/cJSON.c ${LV_SRC}
+add_executable(daedalus_sim main.c net.c compat.c ../main/js.c ../main/pic.c ../main/card.c ${IDF_JSON}/cJSON.c ${LV_SRC}
   ${QJS}/quickjs.c ${QJS}/libregexp.c ${QJS}/libunicode.c ${QJS}/dtoa.c)
 target_include_directories(daedalus_sim PRIVATE . compat ../main ${LV} ${QJS} ${IDF_JSON})
 target_compile_definitions(daedalus_sim PRIVATE LV_CONF_INCLUDE_SIMPLE _GNU_SOURCE QUICKJS_NG_BUILD)

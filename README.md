@@ -174,6 +174,15 @@ The panel keeps the last engine script, design and font in its flash. At power-o
 before the network is joined, and stays on the screen while the Workshop does not answer. A start that follows a
 crash skips the kept copy and fetches all three again.
 
+Pictures are fetched through the Workshop at the size they are shown: `/api/picture?w=132&h=132&src=<address>`,
+asked for with the panel's key. The Workshop fetches the picture, cuts it to that size, converts it to JPEG and
+keeps it in its data folder. A cover of several hundred kilobytes reaches the panel as a few kilobytes.
+
+A microSD card in the board's slot is optional. With a card formatted as FAT32, the panel keeps the pictures it
+has shown and the folder lists of the media browser in the folder `daedalus` on the card. A folder opened before
+is shown from the card and updated when Home Assistant has answered. The card is not formatted by the panel.
+Deleting the folder `daedalus` empties what is kept.
+
 `esp32/sim` builds the same engine files, LVGL and JavaScript runtime as a PC program without a window, for
 looking at a panel and operating it by command: the picture is written to a PNG file and a touch is given as a
 line of text. It registers with the Workshop as a device of its own. Build with CMake and a C compiler after an
@@ -214,6 +223,7 @@ connect to the development instance.
 
 - Store tests: `python addon/tests/test_store.py`
 - Scene capture tests: `python addon/tests/test_scenes.py`
+- Picture tests: `uv run --with-requirements addon/requirements.txt python addon/tests/test_picture.py`
 - Overlay test page: `web/fx-demo.html?kind=walkers`
 - Popup and confirmation tests: `node tests/guard-test.js`. The test uses a development Workshop on port 8723,
   invented entities, and records service calls without sending them.

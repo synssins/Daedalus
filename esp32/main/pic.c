@@ -160,9 +160,10 @@ const lv_image_dsc_t *wheel_image(void)
 typedef struct { int n, w, h; uint32_t gen; char *src; } job_t;
 static QueueHandle_t jobs;
 
-static const char *why = "";   /* what went wrong with the last picture, for the Workshop's log */
-static uint8_t *decode(uint8_t *in, int len, int w, int h, int *ow, int *oh)
+/* why: what went wrong with the picture, for the Workshop's log */
+static uint8_t *decode(uint8_t *in, int len, int w, int h, int *ow, int *oh, const char **reason)
 {
+#define why (*reason)
     why = "";
     jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
     jpeg_dec_handle_t d = NULL;
@@ -193,6 +194,7 @@ static uint8_t *decode(uint8_t *in, int len, int w, int h, int *ow, int *oh)
     }
     jpeg_dec_close(d);
     return px;
+#undef why
 }
 static void worker(void *arg)
 {
@@ -203,10 +205,24 @@ static void worker(void *arg)
         size_t len = 0;
         int ow = 0, oh = 0;
         char line[160];
+        const char *why = "";
+        /* a picture the Workshop has made to size is the same picture every time: once shown, it is on the card */
+        bool keep = !strncmp(j.src, "/api/picture?", 13);
+        uint8_t *had; size_t n; uint16_t wh[2] = {0, 0};
+        if (keep && card_get(j.src, &had, &n)) {
+            if (n > 4) memcpy(wh, had, 4);
+            if (n > 4 && n == 4 + (size_t)wh[0] * wh[1] * 2) {   /* whole: its own head says how large it is */
+                memmove(had, had + 4, n - 4);
+                js_picture(j.n, j.gen, had, wh[0], wh[1]);
+                heap_caps_free(j.src);
+                continue;
+            }
+            heap_caps_free(had);
+        }
         bool got = net_get(j.src, &in, &len);
         if (!got) why = "not fetched";
         else if (len < 4 || in[0] != 0xFF || in[1] != 0xD8) why = "not a JPEG";
-        else px = decode(in, (int)len, j.w, j.h, &ow, &oh);
+        else px = decode(in, (int)len, j.w, j.h, &ow, &oh, &why);
         heap_caps_free(in);
         if (!px) { snprintf(line, sizeof line, "picture not shown: %s (%u bytes, for %dx%d)", why, (unsigned)len, j.w, j.h); net_tell_later(line); }
         else { snprintf(line, sizeof line, "picture %dx%d from %u bytes, for %dx%d", ow, oh, (unsigned)len, j.w, j.h); net_tell_later(line); }
@@ -216,6 +232,11 @@ static void worker(void *arg)
             cut = heap_caps_malloc(w * h * 2, BIG);
             if (cut) for (int y = 0; y < h; y++) memcpy(cut + y * w * 2, px + ((y0 + y) * ow + x0) * 2, w * 2);
             heap_caps_free(px);
+            if (cut && keep) {
+                wh[0] = (uint16_t)w; wh[1] = (uint16_t)h;
+                uint8_t *file = heap_caps_malloc(4 + w * h * 2, BIG);
+                if (file) { memcpy(file, wh, 4); memcpy(file + 4, cut, w * h * 2); card_put(j.src, file, 4 + w * h * 2); heap_caps_free(file); }
+            }
             if (cut) js_picture(j.n, j.gen, cut, w, h);   /* takes the picture over, or frees it when its place is gone */
         }
         heap_caps_free(j.src);
@@ -224,7 +245,7 @@ static void worker(void *arg)
 void pic_load(int n, uint32_t gen, const char *src, int w, int h)
 {
     job_t j = {.n = n, .w = w, .h = h, .gen = gen};
-    if (!jobs) { jobs = xQueueCreate(80, sizeof(job_t)); xTaskCreatePinnedToCoreWithCaps(worker, "pic", 24 * 1024, NULL, 2, NULL, tskNO_AFFINITY, BIG); }
+    if (!jobs) { jobs = xQueueCreate(80, sizeof(job_t)); for (int k = 0; k < 2; k++) xTaskCreatePinnedToCoreWithCaps(worker, "pic", 24 * 1024, NULL, 2, NULL, tskNO_AFFINITY, BIG); }   /* two at a time */
     size_t l = strlen(src) + 1;
     j.src = heap_caps_malloc(l, BIG);
     if (!j.src) return;

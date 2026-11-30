@@ -12,6 +12,8 @@
  *   P.send(text)                 a message to Home Assistant's websocket, through the Workshop
  *   P.timer(fn, ms, again)       call fn later, or again and again; gives a number for P.cancel(n)
  *   P.font(path)                 the font file to draw type from, from the Workshop; true when in use
+ *   P.keep(name, text)           text kept on the panel's card under a name; P.kept(name) reads it back, '' when there
+ *                                is none or no card
  *   P.now()  P.log(text)         milliseconds since start; a line in the Workshop's log
  *   P.onha = fn(text)            a message from Home Assistant
  *   P.ondesign = fn(text)        the panel's design, at the start and whenever it changes
@@ -439,6 +441,23 @@ static JSValue f_log(JSContext *c, JSValueConst self, int argc, JSValueConst *ar
     if (s) { net_tell_later(s); JS_FreeCString(c, s); }
     return JS_UNDEFINED;
 }
+static JSValue f_keep(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *n = argc > 1 ? JS_ToCString(c, argv[0]) : NULL, *t = n ? JS_ToCString(c, argv[1]) : NULL;
+    bool ok = t && card_put(n, t, strlen(t));
+    if (t) JS_FreeCString(c, t);
+    if (n) JS_FreeCString(c, n);
+    return JS_NewBool(c, ok);
+}
+static JSValue f_kept(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
+{
+    const char *n = argc ? JS_ToCString(c, argv[0]) : NULL;
+    uint8_t *d = NULL; size_t len = 0;
+    JSValue v = n && card_get(n, &d, &len) ? JS_NewStringLen(c, (const char *)d, len) : JS_NewString(c, "");
+    heap_caps_free(d);
+    if (n) JS_FreeCString(c, n);
+    return v;
+}
 static JSValue f_now(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) { return JS_NewFloat64(c, (double)(esp_timer_get_time() / 1000)); }
 static JSValue f_timer(JSContext *c, JSValueConst self, int argc, JSValueConst *argv)
 {
@@ -515,7 +534,7 @@ static void start_script(const char *src)
     static const JSMallocFunctions mf = {m_calloc, m_malloc, m_free, m_realloc, m_size};
     static const JSCFunctionListEntry fns[] = {
         JS_CFUNC_DEF("make", 2, f_make), JS_CFUNC_DEF("set", 2, f_set), JS_CFUNC_DEF("on", 2, f_on), JS_CFUNC_DEF("del", 1, f_del), JS_CFUNC_DEF("text", 1, f_text), JS_CFUNC_DEF("clear", 0, f_clear),
-        JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("font", 1, f_font), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
+        JS_CFUNC_DEF("send", 1, f_send), JS_CFUNC_DEF("font", 1, f_font), JS_CFUNC_DEF("log", 1, f_log), JS_CFUNC_DEF("keep", 2, f_keep), JS_CFUNC_DEF("kept", 1, f_kept), JS_CFUNC_DEF("now", 0, f_now), JS_CFUNC_DEF("timer", 3, f_timer), JS_CFUNC_DEF("cancel", 1, f_cancel)};
     rt = JS_NewRuntime2(&mf, NULL);
     JS_SetMaxStackSize(rt, 40 * 1024);
     ctx = JS_NewContext(rt);

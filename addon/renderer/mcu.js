@@ -98,7 +98,7 @@ function show(x) {
   if (x.icon) P.set(x.icon, {tint: lit && !x.flat ? x.textOn : x.text});
   if (x.art) {
     var pic = (s && s.attributes.entity_picture) || '';
-    if (pic !== x.pic) { x.pic = pic; P.set(x.art, {w: x.artW, h: x.artH, src: pic, hidden: !pic}); P.set(x.sign, {hidden: !!pic}); }
+    if (pic !== x.pic) { x.pic = pic; P.set(x.art, {w: x.artW, h: x.artH, src: sized(pic, x.artW, x.artH), hidden: !pic}); P.set(x.sign, {hidden: !!pic}); }
   }
   P.set(x.box, {opa: s && !known ? Math.round(x.opa * .55) : x.opa});
   if (x.play) P.set(x.play, {text: s && s.state === 'playing' ? '' : ''});
@@ -337,7 +337,7 @@ function mediaPop(e, name) {
   finish(function () {
     var x = S.states[e]; if (!x) return 'Not found';
     var t = x.attributes, pic = t.entity_picture || '';
-    if (pic !== shown) { shown = pic; P.set(art, {w: 220, h: 220, src: pic, hidden: !pic}); }
+    if (pic !== shown) { shown = pic; P.set(art, {w: 220, h: 220, src: sized(pic, 220, 220), hidden: !pic}); }
     if (vol) vol();
     if (power) lit(power, x.state !== 'off' && x.state !== 'standby');
     if (playSign) P.set(playSign, {text: x.state === 'playing' ? '\uF04C' : '\uF04B', center: true});
@@ -473,9 +473,15 @@ function lightPop(e, name, up) {
 // play. A folder that can also be played whole (an album, a playlist) carries a play button of its own. Playing
 // closes it. Search is Home Assistant's: the line to type in shows only where Home Assistant says this folder can be
 // searched, or that this player can search at all. ----------
+/** A picture at the size it is shown: the Workshop fetches it, makes it that small and keeps it, so a cover of
+ *  half a megabyte is not pulled for every square of a list. A firmware from before that takes it as it is. */
+function sized(p, w, h) {
+  return p && P.kept && /^(https?:|\/api\/)/.test(p) ? '/api/picture?w=' + w + '&h=' + h + '&src=' + encodeURIComponent(p) : p;
+}
 /** Where a picture is: a whole address is used as it is; a path of Home Assistant's is signed by Home Assistant first. */
-function picture(p, use) {
+function picture(p, w, h, use) {
   if (!p) return;
+  if (P.kept) return use(sized(p, w, h));
   if (/^https?:/.test(p) || /^\/api\/(media_player_proxy|brands|camera_proxy)\//.test(p)) return use(p);
   ask({type: 'auth/sign_path', path: p, expires: 3600}, function (r) { if (r && r.path) use(r.path); });
 }
@@ -526,7 +532,7 @@ function browse(e, name) {
       P.set(img, {x: 0, y: 0, w: tile, h: tile, hidden: true});
       P.set(nm, {x: 0, y: tile + 8, w: tile, h: 38, text: c.title || '', font: 16, dots: true, scroll: true});
       var shown = grid;
-      picture(c.thumbnail, function (url) { if (pop === alive && grid === shown) P.set(img, {w: tile, h: tile, src: url, hidden: false}); });
+      picture(c.thumbnail, tile, tile, function (url) { if (pop === alive && grid === shown) P.set(img, {w: tile, h: tile, src: url, hidden: false}); });
       var play = function () { call('media_player', 'play_media', e, {media_content_id: c.media_content_id, media_content_type: c.media_content_type}); popClose(); };
       P.on(it, function (what) { if (what !== 'tap') return; popTouch(); if (c.can_expand) open(c); else if (c.can_play) play(); });
       if (c.can_expand && c.can_play) {
@@ -549,7 +555,21 @@ function browse(e, name) {
   var open = function (c) {
     var msg = {type: 'media_player/browse_media', entity_id: e};
     if (c) { msg.media_content_id = c.media_content_id; msg.media_content_type = c.media_content_type; }
-    ask(msg, function (node, err) { if (pop !== alive) return; if (!node) { if (!trail.length) popClose(); return; } trail.push(node); show(); });
+    // a folder seen before is shown at once from the panel's card, and set right when Home Assistant has answered
+    var name = 'browse ' + e + ' ' + (c ? c.media_content_type + ' ' + c.media_content_id : ''), had = P.kept ? P.kept(name) : '', old = null;
+    if (had) { try { old = JSON.parse(had); } catch (x) { old = null; } }
+    if (old) { trail.push(old); show(); }
+    ask(msg, function (node, err) {
+      if (pop !== alive) return;
+      if (!node) { if (!trail.length) popClose(); return; }
+      var text = JSON.stringify(node), k = trail.indexOf(old);
+      if (!old) { trail.push(node); show(); }
+      else if (text !== had && k >= 0) {
+        trail[k] = node;
+        if (k === trail.length - 1) { var at = first; show(); if (at && at < (node.children || []).length) { first = at; page(); } }
+      }
+      if (P.keep && text !== had) P.keep(name, text);
+    });
   };
   open();
 }
@@ -753,5 +773,5 @@ function build() {
   page(S.page);
   P.log('engine script ' + VERSION + ' on firmware ' + P.firmware + ', drew ' + S.tiles.length + ' buttons, ' + P.w + 'x' + P.h + ', type from ' + (S.ttf ? fn : 'the built-in font'));
 }
-var VERSION = '0.18';
+var VERSION = '0.19';
 P.ondesign = function (text) { S.design = JSON.parse(text); S.states = {}; S.asked = {}; pop = null; modal = 0; signOf = {}; build(); };   // the states are asked for when Home Assistant lets the panel in (auth_ok), which follows every new design

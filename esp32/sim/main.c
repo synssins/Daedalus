@@ -131,6 +131,7 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(in, touch);
     esp_lv_adapter_unlock();
     xTaskCreatePinnedToCoreWithCaps(screen_task, "screen", 0, NULL, 0, NULL, 0, 0);
+    card_start();
     js_start();
     sim_net_start(host, port, id, script);
     orders();
